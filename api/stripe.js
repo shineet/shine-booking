@@ -6,6 +6,7 @@
 // signing secret is required — you only ever set STRIPE_SECRET_KEY.
 
 import { createCheckoutSession, retrieveSession } from '../lib/stripe.js';
+import { applyChargeRefunds } from '../lib/refunds.js';
 
 const APP_BASE = 'https://shine-booking.vercel.app';
 
@@ -36,6 +37,12 @@ export default async function handler(req, res) {
     try {
       let event = req.body;
       if (typeof event === 'string') { try { event = JSON.parse(event); } catch (e) { event = {}; } }
+
+      // A refund made in the Stripe dashboard: take it off the booking (lib/refunds.js).
+      if (event && event.type === 'charge.refunded' && event.data && event.data.object && event.data.object.id) {
+        try { console.log('refunds applied:', JSON.stringify(await applyChargeRefunds(event.data.object.id))); }
+        catch (e) { console.error('Refund apply failed:', e.message); }
+      }
 
       if (event && event.type === 'checkout.session.completed' && event.data && event.data.object) {
         // Verify by re-reading the session from Stripe (don't trust the posted body).

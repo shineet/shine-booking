@@ -2,6 +2,7 @@ import { signedMediaUrl } from '../lib/message-media.js';
 import { resolveBookingId } from '../lib/booking-alias.js';
 import { claudeText } from '../lib/claude-text.js';
 import { makeToken, tokenValid } from '../lib/dashboard-token.js';
+import { sweepRecentRefunds } from '../lib/refunds.js';
 import crypto from 'node:crypto';
 
 // family_events is read-only in practice: it is written by the Mac-side
@@ -182,6 +183,12 @@ async function sendReminders(req, res) {
     // than a separate schedule -- texts Shine himself if any active gig falls in the next
     // 2 calendar days, a closer-in heads-up than the Monday weekly summary.
     results.headsUp = run === 'morning' ? await sendUpcomingHeadsUp() : { sent: false, reason: 'evening run, heads-up already handled by morning' };
+
+    // Also once a day: any Stripe refund the webhook missed goes onto its booking.
+    if (run === 'morning') {
+      try { results.refunds = await sweepRecentRefunds(); }
+      catch (e) { results.refunds = { error: e.message }; }
+    }
 
     res.status(200).json(results);
   } catch (e) {
