@@ -766,7 +766,8 @@
                     price: parseInt(p.get('q' + i + 'p')) || 0,
                     // Show length and a line describing it, per option (Shine, 2026-11-30, Francesca Kennedy's two
                     // options: "i cannot specify the time period and change the description of the show details").
-                    minutes: parseInt(p.get('q' + i + 'm')) || 0,
+                    // Free text: "45", "30-35" or "30 to 35 minutes". A bare number or range gets " min" added.
+                    minutes: (function (m) { m = (m || '').trim(); return /^[\d\s\u2013\u2014-]+$/.test(m) ? m.replace(/\s+/g, '') + ' min' : m; })(p.get('q' + i + 'm')),
                     blurb: p.get('q' + i + 's') || '',
                     features: (p.get('q' + i + 'f') || '').split('|').filter(function (f) { return f.trim(); })
                 };
@@ -799,13 +800,13 @@
         const btnText = single ? 'Confirm &amp; reserve your date' : 'Select this package';
         // An apostrophe in a typed title ("Shine's stage show") would end the quoted label and break the button.
         // The length rides in the picked label, so the booking records which show was chosen.
-        const lbl = String(minutes ? label + ' (' + minutes + ' min)' : label).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+        const lbl = String(minutes ? label + ' (' + minutes + ')' : label).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
         const btnClick = single ? `pickAndConfirm('${category}','${tier}','${lbl}',${price})` : `pickPackage('${category}','${tier}','${lbl}',${price})`;
         return `
     <div class="card${featured ? ' featured' : ''}${single ? ' picked' : ''}" id="card-${category}-${tier}">
       ${badgeHtml}
       <div class="tier">${label}</div>
-      <div class="price">$${fee.toLocaleString()} <span>/ ${minutes ? minutes + ' min show' : 'show'}</span></div>
+      <div class="price">$${fee.toLocaleString()} <span>/ ${minutes ? minutes + (/show/i.test(minutes) ? '' : ' show') : 'show'}</span></div>
       <div class="tagline">${tagline}</div>
       ${featuresHtml}${travelHtml}
       <button class="select-btn" id="btn-${category}-${tier}" onclick="${btnClick}">${btnText}</button>
