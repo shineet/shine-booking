@@ -915,8 +915,10 @@
                             o.features, false, p.quoteOptions.length === 1,
                             { fee: p.travelFee, label: p.travelLabel }, o.minutes);
         }).join('');
+        // A custom quote shows the heading exactly as typed ("Shop LC Holiday Party, December 11"): no "Francesca
+        // Kennedy's" in front of a company's party, and no title-casing that turns LC into Lc (2026-11-30).
         document.getElementById('subtitle').textContent =
-            buildSubtitle(p, 'Prepared for your event · Texas');
+            (p.eventType || '').trim() || buildSubtitle(p, 'Prepared for your event · Texas');
         const ctaEl = document.getElementById('cta-line');
         if (ctaEl) {
             ctaEl.textContent = p.quoteOptions.length > 1
