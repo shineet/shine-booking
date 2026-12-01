@@ -798,7 +798,8 @@
         const featuresHtml = features.map(f => `<div class="feature"><span class="check">✓</span>${f}</div>`).join('');
         const btnText = single ? 'Confirm &amp; reserve your date' : 'Select this package';
         // An apostrophe in a typed title ("Shine's stage show") would end the quoted label and break the button.
-        const lbl = String(label).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+        // The length rides in the picked label, so the booking records which show was chosen.
+        const lbl = String(minutes ? label + ' (' + minutes + ' min)' : label).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
         const btnClick = single ? `pickAndConfirm('${category}','${tier}','${lbl}',${price})` : `pickPackage('${category}','${tier}','${lbl}',${price})`;
         return `
     <div class="card${featured ? ' featured' : ''}${single ? ' picked' : ''}" id="card-${category}-${tier}">
@@ -909,9 +910,7 @@
         section.querySelector('.section-title').textContent =
             p.quoteOptions.length > 1 ? 'Your options' : 'Your quote';
         document.getElementById('corporate-cards').innerHTML = p.quoteOptions.map(function (o, i) {
-            // The length rides in the label too, so the booking records which show was picked.
-            const label = o.minutes ? o.title + ' (' + o.minutes + ' min)' : o.title;
-            return makeCard('corporate', 'quote' + (i + 1), label, o.price, o.blurb,
+            return makeCard('corporate', 'quote' + (i + 1), o.title, o.price, o.blurb,
                             o.features, false, p.quoteOptions.length === 1,
                             { fee: p.travelFee, label: p.travelLabel }, o.minutes);
         }).join('');
