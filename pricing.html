@@ -806,7 +806,7 @@
     <div class="card${featured ? ' featured' : ''}${single ? ' picked' : ''}" id="card-${category}-${tier}">
       ${badgeHtml}
       <div class="tier">${label}</div>
-      <div class="price">$${fee.toLocaleString()} <span>/ ${minutes ? minutes + (/show/i.test(minutes) ? '' : ' show') : 'show'}</span></div>
+      <div class="price">$${fee.toLocaleString()} <span>/ ${minutes ? minutes.replace(/\bminutes\b/i, 'minute').replace(/\bmins\b/i, 'min') + (/show/i.test(minutes) ? '' : ' show') : 'show'}</span></div>
       <div class="tagline">${tagline}</div>
       ${featuresHtml}${travelHtml}
       <button class="select-btn" id="btn-${category}-${tier}" onclick="${btnClick}">${btnText}</button>
