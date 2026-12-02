@@ -19,7 +19,7 @@ import { buildPrompt, parseReply } from '../lib/song-lyrics.js';
 import { notify } from '../lib/apns.js';
 import {
   DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
-  readDoc, writeDoc, readDocs, clientUploadToken, docPaths,
+  readDoc, writeDoc, readDocs, clientUploadToken, docPaths, sunoSongId, isSunoShortLink, useOwnSong,
 } from '../lib/show-store.js';
 
 const SB_HDR = () => ({
@@ -81,6 +81,22 @@ async function findJob(jobId) {
   if (!isUuid(jobId)) return null;
   const all = await readDocs(docPaths.allJobs);
   return all.find((j) => j.id === jobId) || null;
+}
+
+/// The song id behind a pasted or shared Suno link, following a short suno.com/s/ link's redirect.
+async function resolveSunoLink(link) {
+  let id = sunoSongId(link);
+  if (id) return id;
+  if (!isSunoShortLink(link)) return null;
+  let at = String(link).trim();
+  for (let hop = 0; hop < 3 && !id; hop++) {
+    const r = await fetch(at, { redirect: 'manual' });
+    const next = r.headers.get('location');
+    if (!next) break;
+    at = new URL(next, at).toString();
+    id = sunoSongId(at);
+  }
+  return id;
 }
 
 async function writeLyrics(b, preset) {
@@ -227,6 +243,21 @@ export default async function handler(req, res) {
       if (!job) { res.status(404).json({ error: 'Song job not found' }); return; }
       if (job.status !== 'failed') { res.status(409).json({ error: `The song is ${job.status}, not failed.` }); return; }
       const next = { ...job, status: job.chosen_take ? 'finalising' : 'queued', error: null, updated_at: new Date().toISOString() };
+      await writeDoc(docPaths.job(job.booking_id, job.id), next);
+      res.status(200).json({ job: next });
+      return;
+    }
+
+    // Shine finished the song in Suno himself: finalise THAT song. From the song card (job) or the share sheet
+    // (bookingId: the booking's newest song).
+    if (action === 'song-job-use-link') {
+      let job = body.job ? await findJob(body.job) : null;
+      if (!job && isUuid(body.bookingId)) job = (await jobsFor(body.bookingId))[0] || null;
+      if (!job) { res.status(404).json({ error: body.job ? 'Song job not found' : 'Generate a song for this show first, then share your Suno version to it.' }); return; }
+      if (['queued', 'making'].includes(job.status)) { res.status(409).json({ error: 'The mini is still making this song. Try again when the takes are in.' }); return; }
+      const id = await resolveSunoLink(body.url);
+      if (!id) { res.status(400).json({ error: 'That is not a Suno song link. In Suno: Share, then Copy link.' }); return; }
+      const next = useOwnSong(job, id);
       await writeDoc(docPaths.job(job.booking_id, job.id), next);
       res.status(200).json({ job: next });
       return;

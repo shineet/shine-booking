@@ -1,6 +1,6 @@
 // node test/show/show.test.mjs
 import assert from 'node:assert/strict';
-import { cleanPresets, DEFAULT_PRESETS, jobVoice, KARAOKE, uploadPath, isStoreUrl, newest, versionName, applyWorkerUpdate } from '../../lib/show-store.js';
+import { cleanPresets, DEFAULT_PRESETS, jobVoice, KARAOKE, sunoSongId, isSunoShortLink, useOwnSong, uploadPath, isStoreUrl, newest, versionName, applyWorkerUpdate } from '../../lib/show-store.js';
 
 let n = 0; const ok = (name, f) => { f(); n++; console.log('ok', name); };
 const B = '3f1c2b9a-1111-4222-8333-444455556666';
@@ -61,4 +61,18 @@ ok('every preset carries the karaoke wording after its genre; duet goes out as a
   assert.equal(jobVoice({ style: 'reggae', vocal: 'male' }).style, `reggae, ${KARAOKE}`);
   assert.equal(cleanPresets([{ name: 'D', style: 's', vocal: 'duet' }])[0].vocal, 'duet');
 });
-console.log(`${n}/8 passed`);
+ok('Suno links: song pages read, others refused, short links spotted', () => {
+  const id = '3382d1ea-f04f-4194-806a-b5637f5d4b9c';
+  assert.equal(sunoSongId(`https://suno.com/song/${id}?sh=abc`), id);
+  assert.equal(sunoSongId(`https://app.suno.ai/song/${id.toUpperCase()}`), id);
+  assert.equal(sunoSongId(`https://evil.com/song/${id}`), null); assert.equal(sunoSongId('nonsense'), null);
+  assert(isSunoShortLink('https://suno.com/s/AbC123')); assert(!isSunoShortLink('https://suno.com/song/x'));
+});
+ok('own Suno song becomes the chosen take and goes to finalising', () => {
+  const id = 'aaaaaaaa-1111-4222-8333-444455556666';
+  const j = useOwnSong({ status: 'ready', takes: [{ id: 't1' }, { id: 't2' }], chosen_take: 't1', mp3_url: 'old' }, id);
+  assert.equal(j.status, 'finalising'); assert.equal(j.chosen_take, id); assert.equal(j.takes.length, 3);
+  assert(j.takes[2].from_link && j.takes[2].url.endsWith(id)); assert.equal(j.mp3_url, 'old');
+  assert.equal(useOwnSong(j, id).takes.length, 3, 'same link twice is one take');
+});
+console.log(`${n}/10 passed`);
