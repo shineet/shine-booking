@@ -926,7 +926,10 @@ Rules:
         lastErr = `${model}: reply was not usable lyrics`;
       }
       if (!song) { console.error('song-lyrics failed:', lastErr); res.status(502).json({ error: 'Could not write the lyrics. Try again.' }); return; }
-      res.status(200).json({ ...song, text: asText(song, b.client_name) });
+      // Named for the guest of honor when the questionnaire gives one ("Isabell - song lyrics.txt").
+      const ia = b.intake_answers || {};
+      const who = String(ia.q_honoree || ia.q_bride_name || b.client_name || '').trim();
+      res.status(200).json({ ...song, who, text: asText(song, who) });
       return;
     }
 
