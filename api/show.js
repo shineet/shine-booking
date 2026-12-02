@@ -69,7 +69,14 @@ async function saveShow(b, fields) {
 
 async function presets() {
   const doc = await readDoc(docPaths.presets);
-  return cleanPresets(doc?.presets) || DEFAULT_PRESETS;
+  const list = cleanPresets(doc?.presets);
+  if (!list) return DEFAULT_PRESETS;
+  // One time (Shine 2026-12-02, "2.5 minutes to 3 minutes max"): saved styles at the old 2:30 move to 2:45.
+  if (!doc.length_v2) {
+    for (const p of list) if (p.length === '2:30') p.length = '2:45';
+    await writeDoc(docPaths.presets, { ...doc, presets: list, length_v2: true, updated_at: new Date().toISOString() });
+  }
+  return list;
 }
 
 async function jobsFor(bookingId) {
@@ -197,7 +204,7 @@ export default async function handler(req, res) {
     if (action === 'song-presets-set') {
       const list = cleanPresets(body.presets);
       if (!list || !list.length) { res.status(400).json({ error: 'presets: a list with at least one { name, style }' }); return; }
-      await writeDoc(docPaths.presets, { presets: list, updated_at: new Date().toISOString() });
+      await writeDoc(docPaths.presets, { presets: list, length_v2: true, updated_at: new Date().toISOString() });
       res.status(200).json({ presets: list });
       return;
     }

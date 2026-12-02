@@ -13,7 +13,8 @@ ok('default presets are clean as they are', () => {
 ok('presets: blanks dropped, ids made, vocal and length checked', () => {
   const p = cleanPresets([{ name: 'Reggae Sunsplash', style: 'roots reggae', vocal: 'robot', length: '9' }, { name: '', style: 'x' }, { name: 'Reggae Sunsplash', style: 'dub' }]);
   assert.equal(p.length, 2); assert.equal(p[0].id, 'reggae-sunsplash'); assert.equal(p[1].id, 'reggae-sunsplash-2');
-  assert.equal(p[0].vocal, 'any'); assert.equal(p[0].length, '2:30');
+  assert.equal(p[0].vocal, 'any'); assert.equal(p[0].length, '2:45');
+  assert.equal(cleanPresets([{ name: 'x', style: 'y', length: '4:10' }])[0].length, '3:00');
   assert.equal(cleanPresets('nope'), null);
 });
 ok('upload paths per kind', () => {

@@ -17,7 +17,7 @@ ok('topics to avoid come last and are marked', () => {
 });
 ok('prompt asks for Suno tags, length and JSON', () => {
   const p = buildPrompt({ eventType: 'Bachelorette Party', clientName: 'Jo', answers });
-  assert(p.includes('[Chorus]') && p.includes('2 to 2.5 minute') && p.includes('Bachelorette Party') && p.includes('JSON only'));
+  assert(p.includes('[Chorus]') && p.includes('never over 3 minutes') && p.includes('about 2:45') && p.includes('Bachelorette Party') && p.includes('JSON only'));
 });
 const lyrics = Array.from({ length: 80 }, (_, i) => `word${i}`).join(' ');
 ok('reads a fenced JSON reply and strips em dashes', () => {
@@ -46,7 +46,7 @@ ok('contact details never reach a prompt, dates do', () => {
 });
 ok('ChatGPT prompt says it is for the show, keeps the rules, first name only', () => {
   const p = chatGPTPrompt({ eventType: 'Birthday', clientName: 'Jo Smith', answers, preset: { name: 'Hip hop', style: 'boom bap', length: '2:30' } });
-  assert(p.includes('mentalist') && p.includes('karaoke') && p.includes('WORD FOR WORD') && p.includes('Hip hop, boom bap') && p.includes('about 2:30'));
+  assert(p.includes('mentalist') && p.includes('karaoke') && p.includes('WORD FOR WORD') && p.includes('Hip hop, boom bap') && p.includes('about 2:30') && p.includes('never over 3 minutes'));
   assert(p.includes('booked by Jo)') && !p.includes('Smith') && !p.includes('123 Main') && p.includes('Title:'));
 });
 ok('pasted ChatGPT reply: title, style and lyrics picked out, chatter dropped', () => {
