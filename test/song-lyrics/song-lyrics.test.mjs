@@ -36,4 +36,8 @@ ok('sing-along rules and a chosen style reach the prompt', () => {
   assert(p.includes('WORD FOR WORD') && p.includes('short lines') && p.includes('"Hip hop" (boom bap, 92 bpm)'));
   assert(!buildPrompt({ answers }).includes('already chosen'));
 });
-console.log(`${n}/7 passed`);
+ok('a duet asks for singer tags', () => {
+  assert(buildPrompt({ answers, preset: { name: 'Duet', style: 'duet, pop', duet: true } }).includes('[Chorus: All]'));
+  assert(!buildPrompt({ answers, preset: { name: 'Pop', style: 'pop' } }).includes('DUET'));
+});
+console.log(`${n}/8 passed`);

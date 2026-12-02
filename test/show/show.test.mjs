@@ -1,6 +1,6 @@
 // node test/show/show.test.mjs
 import assert from 'node:assert/strict';
-import { cleanPresets, DEFAULT_PRESETS, uploadPath, isStoreUrl, newest, versionName, applyWorkerUpdate } from '../../lib/show-store.js';
+import { cleanPresets, DEFAULT_PRESETS, jobVoice, KARAOKE, uploadPath, isStoreUrl, newest, versionName, applyWorkerUpdate } from '../../lib/show-store.js';
 
 let n = 0; const ok = (name, f) => { f(); n++; console.log('ok', name); };
 const B = '3f1c2b9a-1111-4222-8333-444455556666';
@@ -52,4 +52,13 @@ ok('worker: bad status refused, failure keeps its error, recovery clears it', ()
   const f = applyWorkerUpdate(job, { status: 'failed', error: 'Suno said no' }).job; assert.equal(f.error, 'Suno said no');
   assert.equal(applyWorkerUpdate(f, { status: 'making' }).job.error, null);
 });
-console.log(`${n}/7 passed`);
+ok('every preset carries the karaoke wording after its genre; duet goes out as any', () => {
+  for (const p of DEFAULT_PRESETS) assert(p.style.includes(KARAOKE) && !p.style.startsWith('karaoke'), p.name);
+  const d = jobVoice(DEFAULT_PRESETS.find((p) => p.vocal === 'duet'));
+  assert.equal(d.vocal, 'any'); assert(d.duet && d.style.startsWith('duet, female lead vocal'));
+  const old = jobVoice({ style: 'reggae', vocal: 'duet' });
+  assert(old.style.startsWith('duet,') && old.style.includes(KARAOKE));
+  assert.equal(jobVoice({ style: 'reggae', vocal: 'male' }).style, `reggae, ${KARAOKE}`);
+  assert.equal(cleanPresets([{ name: 'D', style: 's', vocal: 'duet' }])[0].vocal, 'duet');
+});
+console.log(`${n}/8 passed`);

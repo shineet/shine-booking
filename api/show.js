@@ -18,7 +18,7 @@ import { claudeText } from '../lib/claude-text.js';
 import { buildPrompt, parseReply } from '../lib/song-lyrics.js';
 import { notify } from '../lib/apns.js';
 import {
-  DEFAULT_PRESETS, cleanPresets, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
+  DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
   readDoc, writeDoc, readDocs, clientUploadToken, docPaths,
 } from '../lib/show-store.js';
 
@@ -195,12 +195,13 @@ export default async function handler(req, res) {
         ? cleanPresets([body.preset])?.[0]
         : all.find((p) => p.id === body.presetId) || all[0];
       if (!preset) { res.status(400).json({ error: 'Pick a style' }); return; }
+      const voice = jobVoice(preset);
       let song;
-      try { song = await writeLyrics(b, preset); } catch (e) { res.status(502).json({ error: e.message }); return; }
+      try { song = await writeLyrics(b, { ...preset, style: voice.style, duet: voice.duet }); } catch (e) { res.status(502).json({ error: e.message }); return; }
       const now = new Date().toISOString();
       const job = {
         id: crypto.randomUUID(), booking_id: b.id, client_id: b.client_id, who: whoFor(b),
-        title: song.title, preset: preset.name, style: preset.style, vocal: preset.vocal, length: preset.length,
+        title: song.title, preset: preset.name, style: voice.style, vocal: voice.vocal, duet: voice.duet, length: preset.length,
         lyrics: song.lyrics, status: 'queued', takes: [], chosen_take: null, mp3_url: null, lrc_url: null,
         error: null, note: null, created_at: now, updated_at: now,
       };
