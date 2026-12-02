@@ -31,4 +31,9 @@ ok('too short or broken replies are refused', () => {
 ok('text file has title, style and lyrics', () => {
   const t = asText({ title: 'T', style: 'S', lyrics: 'L' }, 'Jo'); assert(t.startsWith('T\nFor Jo') && t.includes('Suno style:\nS') && t.includes('Lyrics:\nL'));
 });
-console.log(`${n}/6 passed`);
+ok('sing-along rules and a chosen style reach the prompt', () => {
+  const p = buildPrompt({ eventType: 'Birthday', answers, preset: { name: 'Hip hop', style: 'boom bap, 92 bpm' } });
+  assert(p.includes('WORD FOR WORD') && p.includes('short lines') && p.includes('"Hip hop" (boom bap, 92 bpm)'));
+  assert(!buildPrompt({ answers }).includes('already chosen'));
+});
+console.log(`${n}/7 passed`);

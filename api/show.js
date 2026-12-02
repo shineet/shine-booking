@@ -1,0 +1,271 @@
+// Show files + party songs (Shine, 2026-12-02). POST JSON { action, ... }.
+//
+// The song flow: ShineBooking "Generate song" (style preset) -> song-job-create writes sing-along lyrics and
+// queues a job -> the song worker on the mini makes it in Suno and reports both takes (push "<who>'s song is
+// ready") -> Shine plays them in ShineBooking and taps Finalise -> the mini downloads that take, makes the
+// word-timed .lrc, uploads both here and marks the job ready (push "Ready for the show") -> MindGames loads
+// the show from the booking.
+//
+// Auth: the app sends the dashboard token as `token`. The mini's worker sends
+// `Authorization: Bearer <SONG_WORKER_TOKEN>` and may only use the worker actions.
+// Files never pass through this function (4.5 MB body limit): upload-token hands out a short-lived Blob
+// client token and the caller PUTs straight to Blob, then saves the returned URL with show-set or
+// song-job-update.
+
+import crypto from 'node:crypto';
+import { tokenValid } from '../lib/dashboard-token.js';
+import { claudeText } from '../lib/claude-text.js';
+import { buildPrompt, parseReply } from '../lib/song-lyrics.js';
+import { notify } from '../lib/apns.js';
+import {
+  DEFAULT_PRESETS, cleanPresets, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
+  readDoc, writeDoc, readDocs, clientUploadToken, docPaths,
+} from '../lib/show-store.js';
+
+const SB_HDR = () => ({
+  apikey: process.env.SUPABASE_SECRET_KEY,
+  Authorization: `Bearer ${process.env.SUPABASE_SECRET_KEY}`,
+  'Content-Type': 'application/json',
+});
+
+const BOOKING_FIELDS = 'id,client_id,client_name,event_type,event_date,start_time,status,intake_answers';
+
+function workerValid(req) {
+  const want = process.env.SONG_WORKER_TOKEN;
+  const got = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!want || !got) return false;
+  const a = Buffer.from(got), b = Buffer.from(want);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+async function bookingFor({ bookingId, clientId }) {
+  const q = isUuid(bookingId) ? `id=eq.${bookingId}` : isUuid(clientId) ? `client_id=eq.${clientId}&order=created_at.desc&limit=1` : null;
+  if (!q) return null;
+  const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/bookings?${q}&select=${BOOKING_FIELDS}`, { headers: SB_HDR() });
+  return r.ok ? (await r.json())?.[0] || null : null;
+}
+
+function whoFor(b) {
+  const ia = b?.intake_answers || {};
+  return String(ia.q_honoree || ia.q_bride_name || b?.client_name || '').trim();
+}
+
+async function showFor(b) {
+  const doc = await readDoc(docPaths.show(b.id));
+  return {
+    booking_id: b.id, client_id: b.client_id, who: whoFor(b), client_name: b.client_name || '',
+    event_type: b.event_type || '', event_date: b.event_date || null, start_time: b.start_time || null,
+    title: '', photo_url: null, mp3_url: null, lrc_url: null, bg_url: null, updated_at: null,
+    ...(doc || {}),
+  };
+}
+
+async function saveShow(b, fields) {
+  const cur = await showFor(b);
+  const next = { ...cur, ...fields, booking_id: b.id, who: whoFor(b), updated_at: new Date().toISOString() };
+  await writeDoc(docPaths.show(b.id), next);
+  return next;
+}
+
+async function presets() {
+  const doc = await readDoc(docPaths.presets);
+  return cleanPresets(doc?.presets) || DEFAULT_PRESETS;
+}
+
+async function jobsFor(bookingId) {
+  const jobs = await readDocs(docPaths.jobsFor(bookingId));
+  return jobs.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+}
+
+async function findJob(jobId) {
+  if (!isUuid(jobId)) return null;
+  const all = await readDocs(docPaths.allJobs);
+  return all.find((j) => j.id === jobId) || null;
+}
+
+async function writeLyrics(b, preset) {
+  if (!process.env.ANTHROPIC_KEY) throw new Error('ANTHROPIC_KEY is not set on the server.');
+  if (!b.intake_answers || !Object.keys(b.intake_answers).length) throw new Error('No questionnaire answers on this booking yet.');
+  const prompt = buildPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers, preset });
+  let lastErr = '';
+  for (const model of ['claude-opus-5-5', 'claude-opus-5']) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: 'user', content: prompt }] }),
+    });
+    if (!r.ok) { lastErr = `${model} ${r.status} ${(await r.text()).slice(0, 200)}`; if (r.status === 404 || r.status === 400) continue; break; }
+    const song = parseReply(claudeText(await r.json()));
+    if (song) return song;
+    lastErr = `${model}: reply was not usable lyrics`;
+  }
+  console.error('show song lyrics failed:', lastErr);
+  throw new Error('Could not write the lyrics. Try again.');
+}
+
+function storeHost() {
+  // The store's public host is its id, lower-cased: store_Bfft9vpu8SHTIC0s -> bfft9vpu8shtic0s.public.blob...
+  const id = String(process.env.BLOB_STORE_ID || '').replace(/^store_/, '').toLowerCase();
+  return id ? `${id}.public.blob.vercel-storage.com` : null;
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+  if (req.method !== 'POST') { res.status(405).json({ error: 'POST only' }); return; }
+
+  let body = req.body;
+  if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
+  body = body || {};
+  const action = String(body.action || '');
+  const isApp = tokenValid(body.token);
+  const isWorker = !isApp && workerValid(req);
+  const WORKER_ACTIONS = new Set(['song-jobs-pending', 'song-job-update', 'upload-token']);
+  if (!isApp && !(isWorker && WORKER_ACTIONS.has(action))) { res.status(401).json({ error: 'Unauthorized' }); return; }
+
+  try {
+    // ── Shows ──────────────────────────────────────────────────────────────────────────────────────────
+    if (action === 'show-get') {
+      const b = await bookingFor(body);
+      if (!b) { res.status(404).json({ error: 'Booking not found' }); return; }
+      const [show, jobs] = await Promise.all([showFor(b), jobsFor(b.id)]);
+      res.status(200).json({ show, jobs });
+      return;
+    }
+
+    // Shows from 2 days ago to 60 days ahead, soonest first: what MindGames' "Load from booking" lists.
+    if (action === 'show-list') {
+      const from = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10);
+      const to = new Date(Date.now() + 60 * 864e5).toISOString().slice(0, 10);
+      const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/bookings?event_date=gte.${from}&event_date=lte.${to}&status=neq.cancelled&select=${BOOKING_FIELDS}&order=event_date.asc&limit=60`, { headers: SB_HDR() });
+      const bookings = r.ok ? await r.json() : [];
+      const shows = await Promise.all(bookings.map(showFor));
+      res.status(200).json({ shows });
+      return;
+    }
+
+    if (action === 'show-set') {
+      const b = await bookingFor(body);
+      if (!b) { res.status(404).json({ error: 'Booking not found' }); return; }
+      const f = body.fields || {};
+      const out = {};
+      for (const k of ['photo_url', 'mp3_url', 'lrc_url', 'bg_url']) {
+        if (f[k] === undefined) continue;
+        if (f[k] && !isStoreUrl(f[k], storeHost())) { res.status(400).json({ error: `${k} must be a link in the show store` }); return; }
+        out[k] = f[k] || null;
+      }
+      if (f.title !== undefined) out.title = String(f.title || '').slice(0, 120);
+      res.status(200).json({ show: await saveShow(b, out) });
+      return;
+    }
+
+    // A short-lived token to PUT one file straight to Blob. Reply: { clientToken, pathname, uploadUrl, headers }.
+    if (action === 'upload-token') {
+      const kind = String(body.kind || '');
+      if (isWorker && !['mp3', 'lrc'].includes(kind)) { res.status(403).json({ error: 'worker may upload mp3 and lrc only' }); return; }
+      const p = uploadPath({ kind, bookingId: body.bookingId, contentType: String(body.contentType || '') });
+      if (p.error) { res.status(400).json({ error: p.error }); return; }
+      const clientToken = await clientUploadToken(p);
+      res.status(200).json({
+        clientToken, pathname: p.pathname,
+        uploadUrl: `https://vercel.com/api/blob/?pathname=${encodeURIComponent(p.pathname)}`,
+        headers: { authorization: `Bearer ${clientToken}`, 'x-api-version': '13', 'x-vercel-blob-access': 'public', 'x-content-type': body.contentType, 'x-add-random-suffix': '1' },
+      });
+      return;
+    }
+
+    // ── Style presets ──────────────────────────────────────────────────────────────────────────────────
+    if (action === 'song-presets') { res.status(200).json({ presets: await presets() }); return; }
+    if (action === 'song-presets-set') {
+      const list = cleanPresets(body.presets);
+      if (!list || !list.length) { res.status(400).json({ error: 'presets: a list with at least one { name, style }' }); return; }
+      await writeDoc(docPaths.presets, { presets: list, updated_at: new Date().toISOString() });
+      res.status(200).json({ presets: list });
+      return;
+    }
+
+    // ── Song jobs (app) ────────────────────────────────────────────────────────────────────────────────
+    if (action === 'song-job-create') {
+      const b = await bookingFor(body);
+      if (!b) { res.status(404).json({ error: 'Booking not found' }); return; }
+      const all = await presets();
+      const preset = body.preset && typeof body.preset === 'object'
+        ? cleanPresets([body.preset])?.[0]
+        : all.find((p) => p.id === body.presetId) || all[0];
+      if (!preset) { res.status(400).json({ error: 'Pick a style' }); return; }
+      let song;
+      try { song = await writeLyrics(b, preset); } catch (e) { res.status(502).json({ error: e.message }); return; }
+      const now = new Date().toISOString();
+      const job = {
+        id: crypto.randomUUID(), booking_id: b.id, client_id: b.client_id, who: whoFor(b),
+        title: song.title, preset: preset.name, style: preset.style, vocal: preset.vocal, length: preset.length,
+        lyrics: song.lyrics, status: 'queued', takes: [], chosen_take: null, mp3_url: null, lrc_url: null,
+        error: null, note: null, created_at: now, updated_at: now,
+      };
+      await writeDoc(docPaths.job(b.id, job.id), job);
+      res.status(200).json({ job });
+      return;
+    }
+
+    if (action === 'song-job-finalise') {
+      const job = await findJob(body.job);
+      if (!job) { res.status(404).json({ error: 'Song job not found' }); return; }
+      const take = (job.takes || []).find((t) => t.id === body.take);
+      if (!take) { res.status(400).json({ error: 'Pick one of the takes' }); return; }
+      if (!['takes_ready', 'ready', 'failed'].includes(job.status)) { res.status(409).json({ error: `The song is ${job.status}; wait for the takes.` }); return; }
+      const next = { ...job, status: 'finalising', chosen_take: take.id, error: null, updated_at: new Date().toISOString() };
+      await writeDoc(docPaths.job(job.booking_id, job.id), next);
+      res.status(200).json({ job: next });
+      return;
+    }
+
+    if (action === 'song-job-retry') {
+      const job = await findJob(body.job);
+      if (!job) { res.status(404).json({ error: 'Song job not found' }); return; }
+      if (job.status !== 'failed') { res.status(409).json({ error: `The song is ${job.status}, not failed.` }); return; }
+      const next = { ...job, status: job.chosen_take ? 'finalising' : 'queued', error: null, updated_at: new Date().toISOString() };
+      await writeDoc(docPaths.job(job.booking_id, job.id), next);
+      res.status(200).json({ job: next });
+      return;
+    }
+
+    // ── Song jobs (worker on the mini) ─────────────────────────────────────────────────────────────────
+    if (action === 'song-jobs-pending') {
+      const all = await readDocs(docPaths.allJobs);
+      const jobs = all.filter((j) => j.status === 'queued' || j.status === 'finalising')
+        .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)));
+      res.status(200).json({ jobs });
+      return;
+    }
+
+    if (action === 'song-job-update') {
+      const job = await findJob(body.job);
+      if (!job) { res.status(404).json({ error: 'Song job not found' }); return; }
+      const r = applyWorkerUpdate(job, body.fields, storeHost());
+      if (r.error) { res.status(400).json({ error: r.error }); return; }
+      const next = r.job;
+      await writeDoc(docPaths.job(job.booking_id, job.id), next);
+      if (next.status !== job.status) {
+        const who = next.who || 'The party';
+        if (next.status === 'takes_ready') {
+          await notify({ title: `${who}'s song is ready`, body: `${(next.takes || []).length} takes of "${next.title}" to listen to. Pick one to finalise.`, data: { bookingId: next.booking_id, clientId: next.client_id, songJob: next.id } });
+        } else if (next.status === 'ready') {
+          const b = await bookingFor({ bookingId: next.booking_id });
+          if (b) await saveShow(b, { mp3_url: next.mp3_url, lrc_url: next.lrc_url, title: next.title });
+          await notify({ title: 'Ready for the show', body: `"${next.title}" for ${who} is on the booking, with karaoke lyrics.`, data: { bookingId: next.booking_id, clientId: next.client_id, songJob: next.id } });
+        } else if (next.status === 'failed') {
+          await notify({ title: `${who}'s song hit a problem`, body: String(next.error || 'The song worker stopped.').slice(0, 150), data: { bookingId: next.booking_id, clientId: next.client_id, songJob: next.id } });
+        }
+      }
+      res.status(200).json({ job: next });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unknown action' });
+  } catch (e) {
+    console.error('api/show', action, e);
+    res.status(500).json({ error: 'Server error: ' + e.message });
+  }
+}

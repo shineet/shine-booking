@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "@vercel/blob": "2.9.0",
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.15.0",
     "resend": "^4.0.0"
