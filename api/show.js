@@ -19,7 +19,7 @@ import { buildPrompt, parseReply, chatGPTPrompt, parsePastedLyrics } from '../li
 import { notify } from '../lib/apns.js';
 import {
   DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
-  readDoc, writeDoc, readDocs, clientUploadToken, docPaths, sunoSongId, isSunoShortLink, useOwnSong,
+  readDoc, writeDoc, readDocs, deleteDoc, clientUploadToken, docPaths, sunoSongId, isSunoShortLink, useOwnSong,
 } from '../lib/show-store.js';
 
 const SB_HDR = () => ({
@@ -253,6 +253,23 @@ export default async function handler(req, res) {
       const prompt = chatGPTPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers,
         preset: preset ? { ...preset, style: voice.style, duet: voice.duet } : null });
       res.status(200).json({ prompt });
+      return;
+    }
+
+    // Remove a song from the booking's list (Shine, 2026-12-02: "lot of songs there can be confusing"). Not while
+    // the mini is working on it. If it is the song on the booking for MindGames, that comes off the booking too.
+    if (action === 'song-job-delete') {
+      const job = await findJob(body.job);
+      if (!job) { res.status(404).json({ error: 'Song job not found' }); return; }
+      if (['making', 'finalising'].includes(job.status)) { res.status(409).json({ error: 'The mini is working on this song. Remove it when it is done.' }); return; }
+      const b = await bookingFor({ bookingId: job.booking_id });
+      let show = null;
+      if (b && job.mp3_url) {
+        const cur = await readDoc(docPaths.show(b.id));
+        if (cur && cur.mp3_url === job.mp3_url) show = await saveShow(b, { mp3_url: null, lrc_url: null, title: '' });
+      }
+      await deleteDoc(docPaths.job(job.booking_id, job.id), [job.mp3_url, job.lrc_url].filter((u) => isStoreUrl(u, storeHost())));
+      res.status(200).json({ ok: true, show });
       return;
     }
 
