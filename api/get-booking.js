@@ -1,6 +1,7 @@
 import { signedMediaUrl } from '../lib/message-media.js';
 import { resolveBookingId } from '../lib/booking-alias.js';
 import { claudeText } from '../lib/claude-text.js';
+import { buildPrompt, parseReply, asText } from '../lib/song-lyrics.js';
 import { makeToken, tokenValid } from '../lib/dashboard-token.js';
 import { sweepRecentRefunds } from '../lib/refunds.js';
 import crypto from 'node:crypto';
@@ -894,6 +895,38 @@ Rules:
         }
       }
       res.status(200).json({ today, count: items.length, items });
+      return;
+    }
+
+    // Song lyrics from the client's questionnaire (Shine, 2026-12-02), for a 2 to 2.5 minute song he makes in
+    // Suno. Read-only: writes nothing to the booking and sends nothing to the client. The app saves the text
+    // (Desktop on the Mac). Pressed again, it writes a fresh version.
+    if (body.action === 'song-lyrics') {
+      if (!tokenValid(body.token)) { res.status(401).json({ error: 'Unauthorized' }); return; }
+      const clientId = String(body.clientId || '');
+      if (!/^[0-9a-f-]{36}$/i.test(clientId)) { res.status(400).json({ error: 'clientId required' }); return; }
+      if (!process.env.ANTHROPIC_KEY) { res.status(500).json({ error: 'ANTHROPIC_KEY is not set on the server.' }); return; }
+      const bRes = await fetch(`${process.env.SUPABASE_URL}/rest/v1/bookings?client_id=eq.${clientId}&select=client_name,event_type,intake_answers&order=created_at.desc&limit=1`, { headers: SB_HDR() });
+      const b = (await bRes.json())?.[0];
+      if (!b || !b.intake_answers || !Object.keys(b.intake_answers).length) {
+        res.status(404).json({ error: 'No questionnaire answers on this booking yet.' }); return;
+      }
+      const prompt = buildPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers });
+      let song = null, lastErr = '';
+      // Newest model first; the older one only if the newer is refused by the account.
+      for (const model of ['claude-opus-5-5', 'claude-opus-5']) {
+        const r = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: 'user', content: prompt }] }),
+        });
+        if (!r.ok) { lastErr = `${model} ${r.status} ${(await r.text()).slice(0, 200)}`; if (r.status === 404 || r.status === 400) continue; break; }
+        song = parseReply(claudeText(await r.json()));
+        if (song) break;
+        lastErr = `${model}: reply was not usable lyrics`;
+      }
+      if (!song) { console.error('song-lyrics failed:', lastErr); res.status(502).json({ error: 'Could not write the lyrics. Try again.' }); return; }
+      res.status(200).json({ ...song, text: asText(song, b.client_name) });
       return;
     }
 
