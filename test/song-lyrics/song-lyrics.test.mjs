@@ -1,6 +1,6 @@
 // node test/song-lyrics/song-lyrics.test.mjs
 import assert from 'node:assert/strict';
-import { answerLines, buildPrompt, parseReply, asText } from '../../lib/song-lyrics.js';
+import { answerLines, buildPrompt, parseReply, asText, chatGPTPrompt, parsePastedLyrics } from '../../lib/song-lyrics.js';
 
 let n = 0; const ok = (name, f) => { f(); n++; console.log('ok', name); };
 const answers = {
@@ -40,4 +40,19 @@ ok('a duet asks for singer tags', () => {
   assert(buildPrompt({ answers, preset: { name: 'Duet', style: 'duet, pop', duet: true } }).includes('[Chorus: All]'));
   assert(!buildPrompt({ answers, preset: { name: 'Pop', style: 'pop' } }).includes('DUET'));
 });
-console.log(`${n}/8 passed`);
+ok('contact details never reach a prompt, dates do', () => {
+  const t = answerLines({ q_client_phone: '512 555 0100', q_email: 'a@b.co', q_misc: '+1 (512) 555-0100', q_note: 'jo@x.com', q_honoree_dob: '1980-05-12' }).join('\n');
+  assert(!t.includes('555') && !t.includes('@')); assert(t.includes('1980-05-12'));
+});
+ok('ChatGPT prompt says it is for the show, keeps the rules, first name only', () => {
+  const p = chatGPTPrompt({ eventType: 'Birthday', clientName: 'Jo Smith', answers, preset: { name: 'Hip hop', style: 'boom bap', length: '2:30' } });
+  assert(p.includes('mentalist') && p.includes('karaoke') && p.includes('WORD FOR WORD') && p.includes('Hip hop, boom bap') && p.includes('about 2:30'));
+  assert(p.includes('booked by Jo)') && !p.includes('Smith') && !p.includes('123 Main') && p.includes('Title:'));
+});
+ok('pasted ChatGPT reply: title, style and lyrics picked out, chatter dropped', () => {
+  const r = parsePastedLyrics('Here you go!\n\n**Title:** "Maya — Queen"\n**Style:** upbeat pop, female vocals\n\n[Verse 1]\n' + lyrics);
+  assert.equal(r.title, 'Maya, Queen'); assert.equal(r.style, 'upbeat pop, female vocals'); assert(r.lyrics.startsWith('[Verse 1]'));
+  const own = parsePastedLyrics('[Chorus]\n' + lyrics); assert.equal(own.title, ''); assert.equal(own.style, '');
+  assert.equal(parsePastedLyrics('la la la'), null);
+});
+console.log(`${n}/11 passed`);

@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 import { tokenValid } from '../lib/dashboard-token.js';
 import { claudeText } from '../lib/claude-text.js';
-import { buildPrompt, parseReply } from '../lib/song-lyrics.js';
+import { buildPrompt, parseReply, chatGPTPrompt, parsePastedLyrics } from '../lib/song-lyrics.js';
 import { notify } from '../lib/apns.js';
 import {
   DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
@@ -211,18 +211,41 @@ export default async function handler(req, res) {
         ? cleanPresets([body.preset])?.[0]
         : all.find((p) => p.id === body.presetId) || all[0];
       if (!preset) { res.status(400).json({ error: 'Pick a style' }); return; }
-      const voice = jobVoice(preset);
+      // "Use my lyrics": Shine's own words (or a ChatGPT reply) go to Suno exactly as given; no lyric writer.
+      let own = null;
+      if (typeof body.lyrics === 'string' && body.lyrics.trim()) {
+        own = parsePastedLyrics(body.lyrics);
+        if (!own) { res.status(400).json({ error: 'Those lyrics are too short for a song. Paste the whole song.' }); return; }
+      }
+      const ownStyle = String(body.style || own?.style || '').trim().slice(0, 1000);
+      const voice = jobVoice(ownStyle ? { ...preset, style: ownStyle } : preset);
       let song;
-      try { song = await writeLyrics(b, { ...preset, style: voice.style, duet: voice.duet }); } catch (e) { res.status(502).json({ error: e.message }); return; }
+      if (own) song = { title: String(body.title || '').trim().slice(0, 80) || own.title || `${whoFor(b) || 'Party'} Song`, lyrics: own.lyrics };
+      else {
+        try { song = await writeLyrics(b, { ...preset, style: voice.style, duet: voice.duet }); } catch (e) { res.status(502).json({ error: e.message }); return; }
+      }
       const now = new Date().toISOString();
       const job = {
         id: crypto.randomUUID(), booking_id: b.id, client_id: b.client_id, who: whoFor(b),
         title: song.title, preset: preset.name, style: voice.style, vocal: voice.vocal, duet: voice.duet, length: preset.length,
-        lyrics: song.lyrics, status: 'queued', takes: [], chosen_take: null, mp3_url: null, lrc_url: null,
+        lyrics: song.lyrics, own_lyrics: !!own, status: 'queued', takes: [], chosen_take: null, mp3_url: null, lrc_url: null,
         error: null, note: null, created_at: now, updated_at: now,
       };
       await writeDoc(docPaths.job(b.id, job.id), job);
       res.status(200).json({ job });
+      return;
+    }
+
+    // "Write in ChatGPT": the same details and rules as the lyric writer, as a prompt the app opens ChatGPT with.
+    if (action === 'song-chatgpt-prompt') {
+      const b = await bookingFor(body);
+      if (!b) { res.status(404).json({ error: 'Booking not found' }); return; }
+      const all = await presets();
+      const preset = all.find((p) => p.id === body.presetId) || all[0];
+      const voice = preset ? jobVoice(preset) : null;
+      const prompt = chatGPTPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers,
+        preset: preset ? { ...preset, style: voice.style, duet: voice.duet } : null });
+      res.status(200).json({ prompt });
       return;
     }
 
