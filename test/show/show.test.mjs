@@ -75,4 +75,8 @@ ok('own Suno song becomes the chosen take and goes to finalising', () => {
   assert(j.takes[2].from_link && j.takes[2].url.endsWith(id)); assert.equal(j.mp3_url, 'old');
   assert.equal(useOwnSong(j, id).takes.length, 3, 'same link twice is one take');
 });
-console.log(`${n}/10 passed`);
+ok('worker may replace the lyrics, never with nothing', () => {
+  assert.equal(applyWorkerUpdate(job, { lyrics: '[Verse]\nnew words' }).job.lyrics, '[Verse]\nnew words');
+  assert(applyWorkerUpdate(job, { lyrics: '  ' }).error);
+});
+console.log(`${n}/11 passed`);
