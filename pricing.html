@@ -933,7 +933,8 @@
         document.getElementById('strolling-section').style.display = 'block';
 
         const isCorporate = p.type === 'corporate';
-        document.getElementById('strolling-section-title').textContent = isCorporate ? 'Strolling magic · Corporate' : 'Strolling magic';
+        // A wedding priced at the corporate rate is still a wedding: no "Corporate" in the heading (Brooke Wall, 2026-12-03).
+        document.getElementById('strolling-section-title').textContent = isCorporate && !/wedding/i.test(p.eventType || '') ? 'Strolling magic · Corporate' : 'Strolling magic';
         document.getElementById('subtitle').textContent = buildSubtitle(p, isCorporate
             ? 'Up-close magic that moves through your event · Texas'
             : 'Up-close magic that mingles with your guests · Texas');
