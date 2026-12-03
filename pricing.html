@@ -961,7 +961,7 @@
             const finaleAddOn = strollingParams.type === 'corporate' ? (strollingParams.strollFinale || 300) : (strollingParams.strollFinale || 200);
             const hours = strollingDuration / 60;
             const basePrice = Math.round(rate * hours);
-            const totalPrice = pickedTier === 'strolling-finale' ? basePrice + finaleAddOn : basePrice;
+            const totalPrice = (pickedTier === 'strolling-finale' ? basePrice + finaleAddOn : basePrice) + (strollingParams.travelFee || 0);
             pickedPrice = totalPrice;
             pickedLabel = pickedTier === 'strolling-finale' ? 'Strolling + Grand Finale' : 'Strolling Only';
 
@@ -1005,18 +1005,26 @@
         // noFinale (nf=1 in the link): only offer Strolling Only — for venues
         // with no room to gather a crowd for the finale.
         document.getElementById('strolling-cards').innerHTML =
-        makeStrollCard(p.type, 'strolling-only', 'Strolling Only', basePrice, onlyTagline, STROLLING_FEATURES.only, false) +
-        (p.noFinale ? '' : makeStrollCard(p.type, 'strolling-finale', 'Strolling + Grand Finale', finalePrice, finaleTagline, STROLLING_FEATURES.finale, true));
+        makeStrollCard(p.type, 'strolling-only', 'Strolling Only', basePrice, onlyTagline, STROLLING_FEATURES.only, false, p.travelFee, p.travelLabel) +
+        (p.noFinale ? '' : makeStrollCard(p.type, 'strolling-finale', 'Strolling + Grand Finale', finalePrice, finaleTagline, STROLLING_FEATURES.finale, true, p.travelFee, p.travelLabel));
     }
 
-    function makeStrollCard(category, tier, label, price, tagline, features, featured) {
+    // Travel (tf/tl in the link) works here as on a custom quote: the show fee stays
+    // the fee, travel is its own line, and booking is at the total. Lets an
+    // out-of-town client change the length (Brooke Wall, Galveston, 2026-12-03).
+    function makeStrollCard(category, tier, label, fee, tagline, features, featured, travelFee, travelLabel) {
+        const extra = travelFee > 0 ? travelFee : 0;
+        const price = fee + extra;
+        const travelHtml = extra ? `
+      <div class="travel-line"><span>+ ${travelLabel}</span><span>$${extra.toLocaleString()}</span></div>
+      <div class="travel-total"><span>Total</span><span>$${price.toLocaleString()}</span></div>` : '';
         const badgeHtml = featured ? '<div class="badge">Most popular</div>' : '';
         const featuresHtml = features.map(f => `<div class="feature"><span class="check">✓</span>${f}</div>`).join('');
         return `
     <div class="card${featured ? ' featured' : ''}" id="card-${category}-${tier}">
       ${badgeHtml}
       <div class="tier">${label}</div>
-      <div class="price">$${price.toLocaleString()} <span>total</span></div>
+      <div class="price">$${fee.toLocaleString()} <span>${extra ? 'show' : 'total'}</span></div>${travelHtml}
       <div class="tagline">${tagline}</div>
       ${featuresHtml}
       <button class="select-btn" id="btn-${category}-${tier}" onclick="pickPackage('${category}','${tier}','${label}',${price})">Select this package</button>
