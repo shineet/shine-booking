@@ -8,6 +8,7 @@ import { claudeText } from '../lib/claude-text.js';
 import { notifyNewReply, notifyNewLead } from '../lib/apns.js';
 import { extractMessageId, threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 import { shouldDropAsSpam } from '../lib/spam-filter.js';
+import { repeatLeadPatch } from '../lib/repeat-lead.js';
 
 function emailIlikeParam(email) {
   return encodeURIComponent(String(email || '').trim().replace(/[%_\\]/g, m => '\\' + m));
@@ -569,9 +570,18 @@ export default async function handler(req, res) {
             if (!client) console.error('Wix lead core insert ALSO failed:', createRes.status, JSON.stringify(rows).slice(0, 300));
           }
         } else {
+          // The direct webform path may have handled this same submission a
+          // moment ago (it reopens and notes the lead). Only touch activity then,
+          // or the note is written twice.
+          const recentWeb = client.last_channel === 'web' && client.last_activity
+            && (Date.now() - new Date(client.last_activity).getTime()) < 10 * 60 * 1000;
+          const eDateRepeat = (eventDate && /^\d{4}-\d{2}-\d{2}$/.test(eventDate)) ? eventDate : null;
+          const body = recentWeb
+            ? { last_activity: new Date().toISOString() }
+            : repeatLeadPatch(client, { channel: 'email', eventDate: eDateRepeat, eventType, guests, phone, message: messageVal }).patch;
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, {
             method: 'PATCH', headers: supaHdrs,
-            body: JSON.stringify({ last_activity: new Date().toISOString(), last_channel: 'email' })
+            body: JSON.stringify(body)
           });
         }
 

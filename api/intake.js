@@ -7,6 +7,7 @@ import { gigLine, upsertGigLine } from '../lib/family-note-server.js';
 import { notify, notifyNewLead } from '../lib/apns.js';
 import { resolveBookingId } from '../lib/booking-alias.js';
 import { shouldDropAsSpam } from '../lib/spam-filter.js';
+import { repeatLeadPatch } from '../lib/repeat-lead.js';
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -448,9 +449,12 @@ export default async function handler(req, res) {
           if (!client) console.error('webform lead core insert ALSO failed:', createRes.status, JSON.stringify(rows).slice(0, 300));
         }
       } else {
+        // A known contact asking again: reopen a closed or stale lead with the
+        // new date, so it lands in the open pipeline instead of a hidden section.
+        const { patch } = repeatLeadPatch(client, { channel: 'web', eventDate: eDate, eventType, guests, phone, message: messageVal });
         await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, {
           method: 'PATCH', headers: supaHdrs,
-          body: JSON.stringify({ last_activity: new Date().toISOString(), last_channel: 'web' })
+          body: JSON.stringify(patch)
         });
       }
 
