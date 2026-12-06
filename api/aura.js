@@ -105,6 +105,12 @@ export default async function handler(req, res) {
           res.status(200).json({ ok: true, id: client.id }); return;
         }
         // Why a push did not arrive (2026-12-06): is APNs set up, and which phones are registered. Read only, no tokens shown.
+        // One test push to his phones, with Apple's answer per device (2026-12-06: the Bark lead push never arrived).
+        if (body.what === 'push_test') {
+          const { notify, lastPushResults } = await import('../lib/apns.js');
+          await notify({ title: 'Test from Aura', body: 'Checking that booking app notifications reach you.' });
+          res.status(200).json({ results: lastPushResults() }); return;
+        }
         if (body.what === 'push_check') {
           const rows = await sb('device_tokens?select=environment,platform,last_seen');
           res.status(200).json({ configured: !!(process.env.APNS_KEY && process.env.APNS_KEY_ID && process.env.APNS_TEAM_ID && process.env.APNS_BUNDLE_ID), bundle: process.env.APNS_BUNDLE_ID || null,
