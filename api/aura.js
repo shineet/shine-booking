@@ -106,9 +106,9 @@ export default async function handler(req, res) {
         }
         // Why a push did not arrive (2026-12-06): is APNs set up, and which phones are registered. Read only, no tokens shown.
         if (body.what === 'push_check') {
-          const rows = await sb('device_tokens?select=environment,created_at,updated_at');
+          const rows = await sb('device_tokens?select=environment,platform,last_seen');
           res.status(200).json({ configured: !!(process.env.APNS_KEY && process.env.APNS_KEY_ID && process.env.APNS_TEAM_ID && process.env.APNS_BUNDLE_ID), bundle: process.env.APNS_BUNDLE_ID || null,
-            devices: (Array.isArray(rows) ? rows : []).map((r) => ({ env: r.environment, created: r.created_at, updated: r.updated_at })) }); return;
+            devices: (Array.isArray(rows) ? rows : []).map((r) => ({ env: r.environment, platform: r.platform, lastSeen: r.last_seen })) }); return;
         }
         res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
