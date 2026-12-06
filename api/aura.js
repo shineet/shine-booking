@@ -69,6 +69,41 @@ export default async function handler(req, res) {
           const j = await r.json();
           res.status(200).json({ ok: true, updated_at: j[0]?.updated_at || null }); return;
         }
-        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save' }); return;
+        // A Bark lead (2026-12-06, Shine: "When ever I [click Contact on Bark], Can the Aura desk create a lead in my booking
+        // app and give me a notification to open the lead"). The second place this key writes: one new client row with
+        // lead_source Bark, never a change to anything else. Bark's job number in the notes keeps it from being added twice;
+        // a repeat only fills a phone or email that was missing.
+        if (body.what === 'bark_lead') {
+          const s = (v, n = 200) => (v == null ? null : String(v).trim().slice(0, n) || null);
+          const barkId = String(body.bark_id || '').replace(/\D/g, '').slice(0, 15);
+          const name = s(body.name, 80);
+          if (!barkId || !name) { res.status(400).json({ error: 'bark_id and name are required' }); return; }
+          const tag = `Bark #${barkId}`;
+          const found = await sb(`clients?notes=ilike.${encodeURIComponent(`*${tag}*`)}&limit=1&select=id,name,phone,email`);
+          const phone = s(body.phone, 30), email = s(body.email, 120);
+          if (found[0]) {
+            const patch = {};
+            if (phone && !found[0].phone) patch.phone = phone;
+            if (email && !found[0].email) patch.email = email;
+            if (Object.keys(patch).length) await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${found[0].id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
+            res.status(200).json({ ok: true, existing: true, id: found[0].id, filled: Object.keys(patch) }); return;
+          }
+          const date = /^\d{4}-\d{2}-\d{2}$/.test(body.event_date || '') ? body.event_date : null;
+          const notes = [tag, s(body.notes, 3000), s(body.link, 400) && `Bark: ${s(body.link, 400)}`].filter(Boolean).join('\n');
+          const row = { name, phone, email, event_type: s(body.event_type, 60), event_date: date, start_time: s(body.start_time, 40),
+            guests: s(body.guests, 40), venue: s(body.venue, 200), status: 'new', lead_source: 'Bark', last_activity: new Date().toISOString(), notes };
+          const ins = (r) => fetch(`${process.env.SUPABASE_URL}/rest/v1/clients`, { method: 'POST', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify([r]) })
+            .then(async (x) => { const j = await x.json().catch(() => null); return x.ok && Array.isArray(j) ? j[0] : (console.error('bark lead insert', x.status, JSON.stringify(j).slice(0, 300)), null); });
+          // Never drop a lead: if a column is refused, keep the core and fold the rest into the notes (as intake.js does).
+          let client = await ins(Object.fromEntries(Object.entries(row).filter(([, v]) => v != null)));
+          if (!client) {
+            const extra = [row.event_type && `Event: ${row.event_type}`, row.start_time && `Time: ${row.start_time}`, row.guests && `Guests: ${row.guests}`, row.venue && `Where: ${row.venue}`].filter(Boolean).join(' | ');
+            client = await ins(Object.fromEntries(Object.entries({ name, phone, email, event_date: date, status: 'new', lead_source: 'Bark', last_activity: row.last_activity, notes: [notes, extra].filter(Boolean).join('\n') }).filter(([, v]) => v != null)));
+          }
+          if (!client) { res.status(502).json({ error: 'could not save the lead' }); return; }
+          try { const { notifyNewLead } = await import('../lib/apns.js'); await notifyNewLead({ clientName: name, source: 'Bark', clientId: client.id }); } catch (e) { console.error('bark lead push', e.message); }
+          res.status(200).json({ ok: true, id: client.id }); return;
+        }
+        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
     }
