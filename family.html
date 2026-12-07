@@ -135,6 +135,7 @@ const noteEl = document.getElementById('note');
 const statusEl = document.getElementById('status');
 let saveTimer = null;
 let lastSaved = '';
+let hiddenAt = Date.now();
 
 function setStatus(t) { statusEl.textContent = t; }
 
@@ -180,7 +181,12 @@ noteEl.addEventListener('input', () => {
 noteEl.addEventListener('blur', saveNow);
 window.addEventListener('pagehide', saveNow);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) saveNow(); else if (TOKEN) loadNote().catch(() => {});
+  if (document.hidden) { saveNow(); hiddenAt = Date.now(); return; }
+  if (!TOKEN) return;
+  // Coming back after a while counts as opening it again: back to today. A quick
+  // app switch, or a return while she is typing, leaves the view where it was.
+  const reopen = document.activeElement !== noteEl && Date.now() - hiddenAt > 5 * 60 * 1000;
+  loadNote().then(() => { if (reopen) scrollToToday(); }).catch(() => {});
 });
 
 // ── Keep booked gigs in the list, inline by date ──────────────────────────────
@@ -227,6 +233,37 @@ async function mergeGigsIntoNote() {
   }
 }
 
+// ── Open on today ────────────────────────────────────────────────────────────
+// Shine 2026-12-06: the calendar should start from today onwards. Earlier lines
+// stay in the note (scroll up to see them); only the view moves. Wrapped lines
+// make "line N" a different height each time, so the offset is measured on a
+// hidden copy of the textarea with the same width, font and padding.
+function scrollToToday() {
+  const idx = window.FamilyNote.firstUpcomingLine(noteEl.value);
+  if (idx == null || idx === 0) { noteEl.scrollTop = 0; return; }
+  const cs = getComputedStyle(noteEl);
+  const probe = document.createElement('div');
+  ['font', 'letterSpacing', 'paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth', 'boxSizing']
+    .forEach(k => { probe.style[k] = cs[k]; });
+  Object.assign(probe.style, {
+    position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px',
+    width: noteEl.clientWidth + 'px', paddingTop: '0', paddingBottom: '0',
+    whiteSpace: 'pre-wrap', overflowWrap: 'break-word',
+  });
+  // A trailing character keeps a final empty line from collapsing to zero height.
+  probe.textContent = noteEl.value.split('\n').slice(0, idx).join('\n') + '\n\u200b';
+  document.body.appendChild(probe);
+  const lineH = parseFloat(cs.lineHeight) || 28;
+  const above = probe.scrollHeight - lineH;   // height of the lines before today's
+  probe.remove();
+  // With only a few events after today the box runs out of text before today's
+  // line reaches the top, so give it blank room below the last line.
+  noteEl.style.paddingBottom = '';
+  const short = above + noteEl.clientHeight - noteEl.scrollHeight;
+  if (short > 0) noteEl.style.paddingBottom = (parseFloat(cs.paddingBottom) + short) + 'px';
+  noteEl.scrollTop = Math.max(0, above);       // top padding stays as breathing room
+}
+
 async function boot() {
   document.getElementById('gate').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
@@ -234,6 +271,7 @@ async function boot() {
     await loadNote();
     await mergeGigsIntoNote();
   } catch (e) { /* 401 handled in db() */ }
+  scrollToToday();
 }
 
 if (TOKEN) boot(); else document.getElementById('pin').focus();
