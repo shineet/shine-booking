@@ -194,6 +194,16 @@ export default async function handler(req, res) {
           }
           res.status(200).json({ ok: true, message_id: j[0].id, logged_at: at }); return;
         }
+        // A lead's event date put right (2026-12-11: Clayton Kirkwood's was saved a year early). Only event_date is written.
+        if (body.what === 'lead_event_date') {
+          const id = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          const date = String(body.event_date || '');
+          if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date))) { res.status(400).json({ error: 'client_id and event_date (YYYY-MM-DD) are required' }); return; }
+          const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${id}`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify({ event_date: date }) });
+          const j = await r.json().catch(() => []);
+          if (!r.ok || !j[0]) { res.status(404).json({ error: 'No lead with that id' }); return; }
+          res.status(200).json({ ok: true, event_date: j[0].event_date }); return;
+        }
         if (body.what === 'lead_reply_send') {
           const mid = String(body.message_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!mid) { res.status(400).json({ error: 'message_id is required' }); return; }
@@ -223,6 +233,6 @@ export default async function handler(req, res) {
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
           res.status(200).json({ ok: true, sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
         }
-        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent' }); return;
+        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent | lead_event_date' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
     }
