@@ -1,6 +1,8 @@
 // Aura (2026-11-30): read only, except the family calendar note (2026-12-02, family_note_save). Shine's assistant on his Mac mini asks "any new magic leads today?", "when is my next
-// show?". Its own key (AURA_READ_TOKEN); only GETs to Supabase, never a write.
+// show?". Its own key (AURA_READ_TOKEN). Writes only where marked: the family note, a Bark lead, and lead reply drafts
+// (sent only on Shine's own "send it").
 import crypto from 'node:crypto';
+import { threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 
 const SB_HDR = () => ({
   'apikey': process.env.SUPABASE_SECRET_KEY,
@@ -116,6 +118,86 @@ export default async function handler(req, res) {
           res.status(200).json({ configured: !!(process.env.APNS_KEY && process.env.APNS_KEY_ID && process.env.APNS_TEAM_ID && process.env.APNS_BUNDLE_ID), bundle: process.env.APNS_BUNDLE_ID || null,
             devices: (Array.isArray(rows) ? rows : []).map((r) => ({ env: r.environment, platform: r.platform, lastSeen: r.last_seen })) }); return;
         }
-        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check' }); return;
+        // REPLYING TO A LEAD FROM AURA (2026-12-11, Shine: "Hey Aura, respond to xxxx with pricing options ... she should
+        // always put shine@texasmentalist as the from id. And it should appear in the booking app"). Three steps, and
+        // nothing reaches a client without the last one, which Aura calls only on Shine's "send it" for that draft:
+        //   lead_context      everything needed to write the reply: the lead, the whole thread, drafts waiting, and what
+        //                     past shows were booked for (so prices stay in line with what he charges)
+        //   lead_reply_save   the draft, as a pending_review email in the Replies tab (or a revision of one)
+        //   lead_reply_send   sends that draft from shine@texasmentalist.com, threaded on their last email with their CC
+        //                     list, and marks it sent in the lead's conversation (the same send as the Replies tab)
+        if (body.what === 'lead_context') {
+          const id = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          if (!id) { res.status(400).json({ error: 'client_id (from find) is required' }); return; }
+          const [clients, msgs, past] = await Promise.all([
+            sb(`clients?id=eq.${id}&limit=1&select=*`),
+            sb(`messages?client_id=eq.${id}&order=created_at.desc&limit=40&select=id,channel,direction,content,status,to_address,cc_address,email_subject,created_at`),
+            sb(`bookings?fee=not.is.null&order=event_date.desc&limit=30&select=event_date,event_type,guests,fee,start_time,end_time,venue,client_org_name,status`),
+          ]);
+          const client = clients[0];
+          if (!client) { res.status(404).json({ error: 'No lead with that id' }); return; }
+          const thread = (Array.isArray(msgs) ? msgs : []).reverse().map((m) => ({ ...m, content: String(m.content || '').slice(0, 2500) }));
+          res.status(200).json({ client, thread,
+            drafts_waiting: thread.filter((m) => m.status === 'pending_review'),
+            can_email: !!(client.email && String(client.email).includes('@')),
+            past_booked_fees: Array.isArray(past) ? past : [] }); return;
+        }
+        if (body.what === 'lead_reply_save') {
+          const id = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          const text = String(body.body || '').trim();
+          if (!id || !text || text.length > 8000) { res.status(400).json({ error: 'client_id and body (under 8000 characters) are required' }); return; }
+          if (/—/.test(text)) { res.status(400).json({ error: 'No em dashes: rewrite with commas or periods.' }); return; }
+          const client = (await sb(`clients?id=eq.${id}&limit=1&select=id,name,email`))[0];
+          if (!client) { res.status(404).json({ error: 'No lead with that id' }); return; }
+          if (!client.email || !String(client.email).includes('@')) { res.status(400).json({ error: 'This lead has no email address on file.' }); return; }
+          // Their last email: its subject (so the reply reads "Re: ...") and everyone they copied.
+          const lastIn = (await sb(`messages?client_id=eq.${id}&channel=eq.email&direction=eq.inbound&order=created_at.desc&limit=1&select=email_subject,cc_address`))[0] || {};
+          const given = String(body.subject || '').trim().slice(0, 200);
+          const theirs = String(lastIn.email_subject || '').trim();
+          const subject = given || (theirs ? (/^re:/i.test(theirs) ? theirs : `Re: ${theirs}`) : 'My show packages & pricing');
+          const row = { content: text, email_subject: subject };
+          const revise = String(body.message_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          if (revise) {
+            const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${revise}&client_id=eq.${id}&status=eq.pending_review`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify(row) });
+            const j = await r.json().catch(() => []);
+            if (!r.ok || !j[0]) { res.status(409).json({ error: 'That draft is no longer waiting (sent or discarded). Save a new one.' }); return; }
+            res.status(200).json({ ok: true, message_id: j[0].id, to: client.email, cc: j[0].cc_address || null, subject }); return;
+          }
+          const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages`, { method: 'POST', headers: { ...SB_HDR(), Prefer: 'return=representation' },
+            body: JSON.stringify([{ client_id: id, channel: 'email', direction: 'outbound', status: 'pending_review', to_address: client.email, cc_address: lastIn.cc_address || null, ...row }]) });
+          const j = await r.json().catch(() => null);
+          if (!r.ok || !Array.isArray(j) || !j[0]) { res.status(502).json({ error: 'Could not save the draft ' + r.status }); return; }
+          res.status(200).json({ ok: true, message_id: j[0].id, to: client.email, cc: lastIn.cc_address || null, subject }); return;
+        }
+        if (body.what === 'lead_reply_send') {
+          const mid = String(body.message_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          if (!mid) { res.status(400).json({ error: 'message_id is required' }); return; }
+          const m = (await sb(`messages?id=eq.${mid}&limit=1&select=*`))[0];
+          if (!m) { res.status(404).json({ error: 'No such draft' }); return; }
+          if (m.status !== 'pending_review') { res.status(409).json({ error: `Not sent: that message is already ${m.status}.` }); return; }
+          if (m.channel !== 'email' || !m.to_address) { res.status(400).json({ error: 'Only email drafts can be sent from Aura.' }); return; }
+          // Claim it first (marked sent, put back if the send fails), so a second "send it" (or the Replies tab at the same moment) cannot send it twice.
+          const claim = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${mid}&status=eq.pending_review`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify({ status: 'sent', created_at: new Date().toISOString() }) });
+          const claimed = await claim.json().catch(() => []);
+          if (!claim.ok || !claimed[0]) { res.status(409).json({ error: 'Not sent: it is being sent or was just sent elsewhere.' }); return; }
+          const cc = m.cc_address ? String(m.cc_address).split(',').map((x) => x.trim()).filter(Boolean) : [];
+          const send = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.RESEND_KEY}` },
+            body: JSON.stringify({ from: 'Shine, The Mentalist <shine@texasmentalist.com>', to: m.to_address, ...(cc.length ? { cc } : {}),
+              subject: m.email_subject || 'Following up', text: m.content, headers: threadHeaders(await lastInboundMessageId(m.client_id)) }) });
+          const sj = await send.json().catch(() => ({}));
+          if (!send.ok || !sj.id) {
+            await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${mid}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify({ status: 'pending_review' }) });
+            res.status(502).json({ error: 'The email did not go out: ' + String(sj.message || send.status).slice(0, 160) + '. The draft is still waiting.' }); return;
+          }
+          // Sent now: the thread shows it at the moment it went (and the mail-service echo sees it as already logged).
+          const now = new Date().toISOString();
+          await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${mid}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify({ created_at: now }) });
+          const c = (await sb(`clients?id=eq.${m.client_id}&limit=1&select=status`))[0] || {};
+          const patch = { last_activity: now, last_channel: 'email' };
+          if (/pricing\.html\?/.test(m.content) && (!c.status || c.status === 'new' || c.status === 'contacted')) patch.status = 'pricing_sent';
+          await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
+          res.status(200).json({ ok: true, sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
+        }
+        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check | lead_context | lead_reply_save | lead_reply_send' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
     }
