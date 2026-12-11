@@ -5,6 +5,7 @@
 // match the existing client and created a duplicate lead instead. % and _ are
 // escaped since ilike treats them as wildcards.
 import { claudeText } from '../lib/claude-text.js';
+import { upcomingEventDate, todayCentral } from '../lib/event-date.js';
 import { notifyNewReply, notifyNewLead } from '../lib/apns.js';
 import { extractMessageId, threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 import { shouldDropAsSpam } from '../lib/spam-filter.js';
@@ -537,7 +538,7 @@ export default async function handler(req, res) {
         }
 
         if (!client) {
-          const eDate = (eventDate && /^\d{4}-\d{2}-\d{2}$/.test(eventDate)) ? eventDate : null;
+          const eDate = (eventDate && /^\d{4}-\d{2}-\d{2}$/.test(eventDate)) ? upcomingEventDate(eventDate) : null;
           let createRes = await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients`, {
             method: 'POST', headers: { ...supaHdrs, 'Prefer': 'return=representation' },
             body: JSON.stringify([{
@@ -866,7 +867,7 @@ www.texasmentalist.com`;
     const EXTRACTION_INSTRUCTION = `
 
 This person is not yet in my client records — they're a brand new inquiry. After writing your reply, on a new line at the very end, output an extraction block in this exact format (after any [PRICING_REQUESTED] or [BOOKING_INTENT] tags, as the last thing in your response):
-[LEAD_INFO]{"name":"their name if mentioned or inferable from the email, else null","eventType":"one of: Birthday party, Bachelorette party, Bachelor party, Wedding, Corporate event, Graduation, Baby Shower, Private celebration, Anniversary, Other, or null if unclear","eventDate":"YYYY-MM-DD if a specific date is mentioned, else null","guests":"a short string like '25-50' or a number if mentioned, else null","contactType":"either 'planner' or 'client'"}[/LEAD_INFO]
+[LEAD_INFO]{"name":"their name if mentioned or inferable from the email, else null","eventType":"one of: Birthday party, Bachelorette party, Bachelor party, Wedding, Corporate event, Graduation, Baby Shower, Private celebration, Anniversary, Other, or null if unclear","eventDate":"YYYY-MM-DD if a specific date is mentioned, else null. Today is ${todayCentral()}: a date given without a year is the next one on or after today","guests":"a short string like '25-50' or a number if mentioned, else null","contactType":"either 'planner' or 'client'"}[/LEAD_INFO]
 
 For contactType, classify based on the whole email, weighing these signals together (no single one is decisive on its own):
 - A job title suggesting they book entertainment for OTHERS, e.g. "Event Producer", "Event Coordinator", "Wedding Planner", "Director of Events", "DMC" (Destination Management Company)
@@ -1237,7 +1238,7 @@ Only include this block once. Do not mention this block or its contents in the v
       try {
         const leadName = (extractedLead && extractedLead.name) || fromName || fromEmail.split('@')[0];
         const leadEventType = (extractedLead && extractedLead.eventType) || '';
-        const leadEventDate = (extractedLead && extractedLead.eventDate) || null;
+        const leadEventDate = upcomingEventDate((extractedLead && extractedLead.eventDate) || null);   // a guessed past year moves on (2026-12-11)
         const leadGuests = (extractedLead && extractedLead.guests) || null;
         const leadContactType = (extractedLead && extractedLead.contactType === 'planner') ? 'planner' : 'client';
 

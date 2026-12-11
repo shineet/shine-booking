@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { upcomingEventDate } from '../../lib/event-date.js';
+const now = new Date('2026-12-11T15:00:00Z');
+let n = 0; const t = (name, f) => { f(); n++; console.log('ok', name); };
+t('Clayton: a year-old guess moves to the coming one', () => assert.equal(upcomingEventDate('2025-12-18', now), '2026-12-18'));
+t('a date ahead stays', () => assert.equal(upcomingEventDate('2027-03-02', now), '2027-03-02'));
+t('a show last month stays (within 60 days)', () => assert.equal(upcomingEventDate('2026-11-20', now), '2026-11-20'));
+t('two years back moves two', () => assert.equal(upcomingEventDate('2024-12-20', now), '2026-12-20'));
+t('January guessed as this January becomes next January', () => assert.equal(upcomingEventDate('2026-01-09', now), '2027-01-09'));
+t('nothing or nonsense passes through', () => { assert.equal(upcomingEventDate(null, now), null); assert.equal(upcomingEventDate('soon', now), 'soon'); });
+console.log(`event-date: ${n} passed`);
