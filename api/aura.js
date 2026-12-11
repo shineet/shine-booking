@@ -170,6 +170,30 @@ export default async function handler(req, res) {
           if (!r.ok || !Array.isArray(j) || !j[0]) { res.status(502).json({ error: 'Could not save the draft ' + r.status }); return; }
           res.status(200).json({ ok: true, message_id: j[0].id, to: client.email, cc: lastIn.cc_address || null, subject }); return;
         }
+        // An email Shine already sent OUTSIDE this app (2026-12-11: Aura replied to Clayton Kirkwood from his mentalist Gmail,
+        // so the lead's conversation never showed it). Logged as sent, never sent again; the lead's last activity follows.
+        if (body.what === 'lead_log_sent') {
+          const id = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          const text = String(body.body || '').trim();
+          if (!id || !text || text.length > 8000) { res.status(400).json({ error: 'client_id and body (under 8000 characters) are required' }); return; }
+          const client = (await sb(`clients?id=eq.${id}&limit=1&select=id,email`))[0];
+          if (!client) { res.status(404).json({ error: 'No lead with that id' }); return; }
+          const at = !isNaN(Date.parse(body.sent_at || '')) && Date.parse(body.sent_at) <= Date.now() ? new Date(body.sent_at).toISOString() : new Date().toISOString();
+          const subject = String(body.subject || '').trim().slice(0, 200) || null;
+          // Logged once: the same text already in the thread is not added again.
+          const same = (await sb(`messages?client_id=eq.${id}&direction=eq.outbound&status=eq.sent&select=id,content`)).find((m) => String(m.content || '').trim() === text);
+          if (same) { res.status(200).json({ ok: true, message_id: same.id, already: true }); return; }
+          const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages`, { method: 'POST', headers: { ...SB_HDR(), Prefer: 'return=representation' },
+            body: JSON.stringify([{ client_id: id, channel: 'email', direction: 'outbound', status: 'sent', content: text, email_subject: subject,
+              to_address: String(body.to || client.email || '').slice(0, 300) || null, cc_address: String(body.cc || '').slice(0, 300) || null, created_at: at }]) });
+          const j = await r.json().catch(() => null);
+          if (!r.ok || !Array.isArray(j) || !j[0]) { res.status(502).json({ error: 'Could not log it ' + r.status }); return; }
+          const c = (await sb(`clients?id=eq.${id}&limit=1&select=last_activity`))[0] || {};
+          if (!c.last_activity || Date.parse(c.last_activity) < Date.parse(at)) {
+            await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify({ last_activity: at, last_channel: 'email' }) });
+          }
+          res.status(200).json({ ok: true, message_id: j[0].id, logged_at: at }); return;
+        }
         if (body.what === 'lead_reply_send') {
           const mid = String(body.message_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!mid) { res.status(400).json({ error: 'message_id is required' }); return; }
@@ -199,6 +223,6 @@ export default async function handler(req, res) {
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
           res.status(200).json({ ok: true, sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
         }
-        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check | lead_context | lead_reply_save | lead_reply_send' }); return;
+        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
     }
