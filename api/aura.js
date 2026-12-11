@@ -1,5 +1,5 @@
 // Aura (2026-11-30): read only, except the family calendar note (2026-12-02, family_note_save). Shine's assistant on his Mac mini asks "any new magic leads today?", "when is my next
-// show?". Its own key (AURA_READ_TOKEN). Writes only where marked: the family note, a Bark lead, and lead reply drafts
+// show?". Its own key (AURA_READ_TOKEN). Writes only where marked: the family note, a Bark or GigSalad lead, and lead reply drafts
 // (sent only on Shine's own "send it").
 import crypto from 'node:crypto';
 import { threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
@@ -75,13 +75,27 @@ export default async function handler(req, res) {
         // app and give me a notification to open the lead"). The second place this key writes: one new client row with
         // lead_source Bark, never a change to anything else. Bark's job number in the notes keeps it from being added twice;
         // a repeat only fills a phone or email that was missing.
-        if (body.what === 'bark_lead') {
+        // A GigSalad (or The Bash, Thumbtack, other) lead (2026-12-11, Shine: "build the capability to add a lead in booking
+        // app from Gigsalad"). Same rules as Bark: one new client row, never a change to anything else. GigSalad gives no
+        // job number in its mail, so the tag is the name, date and city it gives ("GigSalad: Carol, 2027-10-23, Goldthwaite,
+        // TX"); a lead already in the app under the same first name and event date (typed in by hand) also counts as there.
+        if (body.what === 'bark_lead' || body.what === 'marketplace_lead') {
           const s = (v, n = 200) => (v == null ? null : String(v).trim().slice(0, n) || null);
+          const SOURCES = { bark: 'Bark', gigsalad: 'GigSalad', thebash: 'TheBash', thumbtack: 'Thumbtack', other: 'Other' };
+          const source = body.what === 'bark_lead' ? 'Bark' : SOURCES[String(body.source || '').toLowerCase().replace(/[^a-z]/g, '')];
           const barkId = String(body.bark_id || '').replace(/\D/g, '').slice(0, 15);
           const name = s(body.name, 80);
-          if (!barkId || !name) { res.status(400).json({ error: 'bark_id and name are required' }); return; }
-          const tag = `Bark #${barkId}`;
-          const found = await sb(`clients?notes=ilike.${encodeURIComponent(`*${tag}*`)}&limit=1&select=id,name,phone,email`);
+          const date0 = /^\d{4}-\d{2}-\d{2}$/.test(body.event_date || '') && !isNaN(Date.parse(body.event_date)) ? body.event_date : null;
+          if (!source || !name) { res.status(400).json({ error: 'name and source (GigSalad, TheBash, Thumbtack, Bark, Other) are required' }); return; }
+          if (source === 'Bark' && !barkId) { res.status(400).json({ error: 'bark_id is required for a Bark lead' }); return; }
+          const ref = s(body.ref, 120)?.replace(/[*,()]/g, ' ').replace(/\s+/g, ' ').trim();
+          // Stored exactly as searched: no commas, brackets or stars (they mean something in a PostgREST filter).
+          const tag = source === 'Bark' ? `Bark #${barkId}` : `${source}: ${ref || [name, date0, s(body.venue, 60)].filter(Boolean).join(' ')}`.replace(/[*,()]/g, ' ').replace(/\s+/g, ' ').trim();
+          let found = await sb(`clients?notes=ilike.${encodeURIComponent(`*${tag}*`)}&limit=1&select=id,name,phone,email`);
+          if (!found[0] && source !== 'Bark' && date0) {
+            const first = name.split(/\s+/)[0].replace(/[^\w'-]/g, '');
+            if (first) found = await sb(`clients?event_date=eq.${date0}&name=ilike.${encodeURIComponent(`${first}*`)}&limit=1&select=id,name,phone,email`);
+          }
           const phone = s(body.phone, 30), email = s(body.email, 120);
           if (found[0]) {
             const patch = {};
@@ -91,19 +105,19 @@ export default async function handler(req, res) {
             res.status(200).json({ ok: true, existing: true, id: found[0].id, filled: Object.keys(patch) }); return;
           }
           const date = /^\d{4}-\d{2}-\d{2}$/.test(body.event_date || '') ? body.event_date : null;
-          const notes = [tag, s(body.notes, 3000), s(body.link, 400) && `Bark: ${s(body.link, 400)}`].filter(Boolean).join('\n');
+          const notes = [tag, s(body.notes, 3000), s(body.link, 400) && `${source}: ${s(body.link, 400)}`].filter(Boolean).join('\n');
           const row = { name, phone, email, event_type: s(body.event_type, 60), event_date: date, start_time: s(body.start_time, 40),
-            guests: s(body.guests, 40), venue: s(body.venue, 200), status: 'new', lead_source: 'Bark', last_activity: new Date().toISOString(), notes };
+            guests: s(body.guests, 40), venue: s(body.venue, 200), status: 'new', lead_source: source, last_activity: new Date().toISOString(), notes };
           const ins = (r) => fetch(`${process.env.SUPABASE_URL}/rest/v1/clients`, { method: 'POST', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify([r]) })
             .then(async (x) => { const j = await x.json().catch(() => null); return x.ok && Array.isArray(j) ? j[0] : (console.error('bark lead insert', x.status, JSON.stringify(j).slice(0, 300)), null); });
           // Never drop a lead: if a column is refused, keep the core and fold the rest into the notes (as intake.js does).
           let client = await ins(Object.fromEntries(Object.entries(row).filter(([, v]) => v != null)));
           if (!client) {
             const extra = [row.event_type && `Event: ${row.event_type}`, row.start_time && `Time: ${row.start_time}`, row.guests && `Guests: ${row.guests}`, row.venue && `Where: ${row.venue}`].filter(Boolean).join(' | ');
-            client = await ins(Object.fromEntries(Object.entries({ name, phone, email, event_date: date, status: 'new', lead_source: 'Bark', last_activity: row.last_activity, notes: [notes, extra].filter(Boolean).join('\n') }).filter(([, v]) => v != null)));
+            client = await ins(Object.fromEntries(Object.entries({ name, phone, email, event_date: date, status: 'new', lead_source: source, last_activity: row.last_activity, notes: [notes, extra].filter(Boolean).join('\n') }).filter(([, v]) => v != null)));
           }
           if (!client) { res.status(502).json({ error: 'could not save the lead' }); return; }
-          try { const { notifyNewLead } = await import('../lib/apns.js'); await notifyNewLead({ clientName: name, source: 'Bark', clientId: client.id }); } catch (e) { console.error('bark lead push', e.message); }
+          try { const { notifyNewLead } = await import('../lib/apns.js'); await notifyNewLead({ clientName: name, source, clientId: client.id }); } catch (e) { console.error('marketplace lead push', e.message); }
           res.status(200).json({ ok: true, id: client.id }); return;
         }
         // Why a push did not arrive (2026-12-06): is APNs set up, and which phones are registered. Read only, no tokens shown.
@@ -233,6 +247,6 @@ export default async function handler(req, res) {
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
           res.status(200).json({ ok: true, sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
         }
-        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent | lead_event_date' }); return;
+        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | marketplace_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent | lead_event_date' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
     }
