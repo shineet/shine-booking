@@ -132,7 +132,7 @@ export default async function handler(req, res) {
           const [clients, msgs, past] = await Promise.all([
             sb(`clients?id=eq.${id}&limit=1&select=*`),
             sb(`messages?client_id=eq.${id}&order=created_at.desc&limit=40&select=id,channel,direction,content,status,to_address,cc_address,email_subject,created_at`),
-            sb(`bookings?fee=not.is.null&order=event_date.desc&limit=30&select=event_date,event_type,guests,fee,start_time,end_time,venue,client_org_name,status`),
+            sb(`bookings?fee=not.is.null&order=event_date.desc&limit=30&select=*`),
           ]);
           const client = clients[0];
           if (!client) { res.status(404).json({ error: 'No lead with that id' }); return; }
@@ -140,7 +140,8 @@ export default async function handler(req, res) {
           res.status(200).json({ client, thread,
             drafts_waiting: thread.filter((m) => m.status === 'pending_review'),
             can_email: !!(client.email && String(client.email).includes('@')),
-            past_booked_fees: Array.isArray(past) ? past : [] }); return;
+            past_booked_fees: (Array.isArray(past) ? past : []).map((b) => ({ date: b.event_date, type: b.event_type, title: b.event_title, guests: b.guests ?? b.guest_count ?? null,
+              start: b.start_time, end: b.end_time, venue: b.venue || b.location || null, org: b.client_org_name || null, fee: b.fee, status: b.status })) }); return;
         }
         if (body.what === 'lead_reply_save') {
           const id = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
