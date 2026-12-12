@@ -218,6 +218,17 @@ export default async function handler(req, res) {
           if (!r.ok || !j[0]) { res.status(404).json({ error: 'No lead with that id' }); return; }
           res.status(200).json({ ok: true, event_date: j[0].event_date }); return;
         }
+        // A booking marked cancelled (2026-12-11, Shine: "I cancelled the show tomorrow in Dallas. So please don't send the
+        // automated sms tomorrow morning"). Only bookings.status is written, and only to cancelled: the reminder, summary
+        // and follow-up jobs already skip cancelled bookings. Nothing is sent to the client.
+        if (body.what === 'booking_cancel') {
+          const id = String(body.booking_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          if (!id) { res.status(400).json({ error: 'booking_id is required' }); return; }
+          const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/bookings?id=eq.${id}`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify({ status: 'cancelled' }) });
+          const j = await r.json().catch(() => []);
+          if (!r.ok || !Array.isArray(j) || !j[0]) { res.status(r.ok ? 404 : 502).json({ error: r.ok ? 'No booking with that id' : 'Could not update ' + r.status }); return; }
+          res.status(200).json({ ok: true, id: j[0].id, client_name: j[0].client_name, event_date: j[0].event_date, status: j[0].status }); return;
+        }
         if (body.what === 'lead_reply_send') {
           const mid = String(body.message_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!mid) { res.status(400).json({ error: 'message_id is required' }); return; }
@@ -247,6 +258,6 @@ export default async function handler(req, res) {
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
           res.status(200).json({ ok: true, sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
         }
-        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | marketplace_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent | lead_event_date' }); return;
+        res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | marketplace_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent | lead_event_date | booking_cancel' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
     }
