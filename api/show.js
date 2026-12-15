@@ -21,6 +21,7 @@ import {
   DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
   readDoc, writeDoc, readDocs, deleteDoc, clientUploadToken, docPaths, sunoSongId, isSunoShortLink, useOwnSong,
 } from '../lib/show-store.js';
+import { DEFAULT_LINKS, cleanLinks, resolve, cleanSlug } from '../lib/short-links.js';
 
 const SB_HDR = () => ({
   apikey: process.env.SUPABASE_SECRET_KEY,
@@ -77,6 +78,26 @@ async function presets() {
     await writeDoc(docPaths.presets, { ...doc, presets: list, length_v2: true, updated_at: new Date().toISOString() });
   }
   return list;
+}
+
+// ── QR short links (texasmentalist.com/<slug>, edited in ShineBooking > Settings > QR links) ──────────────
+const LINKS_DOC = 'docs/short-links';
+const SCANS = 'docs/short-link-scans/';
+
+async function shortLinks() {
+  const doc = await readDoc(LINKS_DOC);
+  return Array.isArray(doc?.links) ? doc.links : DEFAULT_LINKS;
+}
+
+async function scanCounts() {
+  const out = {};
+  for (const d of await readDocs(SCANS)) if (d?.slug) out[d.slug] = { scans: d.scans || 0, last_scan: d.last_scan || null };
+  return out;
+}
+
+async function countScan(slug) {
+  const cur = await readDoc(SCANS + slug);
+  await writeDoc(SCANS + slug, { slug, scans: (cur?.scans || 0) + 1, last_scan: new Date().toISOString() });
 }
 
 async function jobsFor(bookingId) {
@@ -143,6 +164,23 @@ export default async function handler(req, res) {
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
   body = body || {};
   const action = String(body.action || '');
+
+  // Public: the website's short-link lookup (texasmentalist-site/api/go.js). Read-only, one slug at a time.
+  if (action === 'short-link-resolve') {
+    try {
+      const slug = cleanSlug(body.slug);
+      const destination = resolve(await shortLinks(), slug);
+      if (!destination) { res.status(404).json({ error: 'No such link' }); return; }
+      // A scan count must never hold up or break the redirect.
+      await Promise.race([countScan(slug).catch((e) => console.error('short-link scan count', e.message)), new Promise((r) => setTimeout(r, 1500))]);
+      res.status(200).json({ slug, destination });
+    } catch (e) {
+      console.error('api/show short-link-resolve', e);
+      res.status(500).json({ error: 'lookup failed' });
+    }
+    return;
+  }
+
   const isApp = tokenValid(body.token);
   const isWorker = !isApp && workerValid(req);
   const WORKER_ACTIONS = new Set(['song-jobs-pending', 'song-job-update', 'upload-token']);
@@ -196,6 +234,21 @@ export default async function handler(req, res) {
         uploadUrl: `https://vercel.com/api/blob/?pathname=${encodeURIComponent(p.pathname)}`,
         headers: { authorization: `Bearer ${clientToken}`, 'x-api-version': '13', 'x-vercel-blob-access': 'public', 'x-content-type': body.contentType, 'x-add-random-suffix': '1' },
       });
+      return;
+    }
+
+    // ── QR short links (app) ──────────────────────────────────────────────────────────────────────────
+    if (action === 'short-links') {
+      const [links, counts] = await Promise.all([shortLinks(), scanCounts()]);
+      res.status(200).json({ links: links.map((l) => ({ ...l, ...(counts[l.slug] || { scans: 0, last_scan: null }) })) });
+      return;
+    }
+    if (action === 'short-links-set') {
+      const { links, errors } = cleanLinks(body.links);
+      if (!links || errors.length) { res.status(400).json({ error: errors.join('; ') }); return; }
+      await writeDoc(LINKS_DOC, { links, updated_at: new Date().toISOString() });
+      const counts = await scanCounts();
+      res.status(200).json({ links: links.map((l) => ({ ...l, ...(counts[l.slug] || { scans: 0, last_scan: null }) })) });
       return;
     }
 
