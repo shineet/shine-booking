@@ -4,6 +4,15 @@
 import crypto from 'node:crypto';
 import { threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 
+// A US phone number as Twilio wants it (+1XXXXXXXXXX), or null when there is none to text.
+function smsPhone(p) {
+  const d = String(p || '').replace(/[^0-9]/g, '');
+  if (d.length === 10) return '+1' + d;
+  if (d.length === 11 && d[0] === '1') return '+' + d;
+  if (String(p || '').trim().startsWith('+') && d.length >= 11 && d.length <= 15) return '+' + d;
+  return null;
+}
+
 const SB_HDR = () => ({
   'apikey': process.env.SUPABASE_SECRET_KEY,
   'Authorization': `Bearer ${process.env.SUPABASE_SECRET_KEY}`,
@@ -154,6 +163,7 @@ export default async function handler(req, res) {
           res.status(200).json({ client, thread,
             drafts_waiting: thread.filter((m) => m.status === 'pending_review'),
             can_email: !!(client.email && String(client.email).includes('@')),
+            can_text: !!smsPhone(client.phone),
             past_booked_fees: (Array.isArray(past) ? past : []).map((b) => ({ date: b.event_date, type: b.event_type, title: b.event_title, guests: b.guests ?? b.guest_count ?? null,
               start: b.start_time, end: b.end_time, venue: b.venue || b.location || null, org: b.client_org_name || null, fee: b.fee, status: b.status })) }); return;
         }
@@ -162,9 +172,37 @@ export default async function handler(req, res) {
           const text = String(body.body || '').trim();
           if (!id || !text || text.length > 8000) { res.status(400).json({ error: 'client_id and body (under 8000 characters) are required' }); return; }
           if (/—/.test(text)) { res.status(400).json({ error: 'No em dashes: rewrite with commas or periods.' }); return; }
-          const client = (await sb(`clients?id=eq.${id}&limit=1&select=id,name,email`))[0];
+          const client = (await sb(`clients?id=eq.${id}&limit=1&select=id,name,email,phone`))[0];
           if (!client) { res.status(404).json({ error: 'No lead with that id' }); return; }
-          if (!client.email || !String(client.email).includes('@')) { res.status(400).json({ error: 'This lead has no email address on file.' }); return; }
+          // BY TEXT (2026-12-16, Shine: a GigSalad lead "only had a number" and Aura could not reach them). The draft goes
+          // by text from the business Twilio number when he asks for a text, when the lead has no email, or when they
+          // last wrote by text; otherwise by email as before. Same Replies-tab draft, same "send it" rule.
+          const hasEmail = !!(client.email && String(client.email).includes('@'));
+          const phone = smsPhone(client.phone);
+          const asked = body.channel === 'sms' || body.channel === 'email' ? body.channel : null;
+          let channel = asked;
+          if (!channel) {
+            const lastInAny = (await sb(`messages?client_id=eq.${id}&direction=eq.inbound&order=created_at.desc&limit=1&select=channel`))[0];
+            const lastWasText = lastInAny && String(lastInAny.channel || '').toLowerCase() !== 'email';
+            channel = hasEmail && !(lastWasText && phone) ? 'email' : 'sms';
+          }
+          if (channel === 'sms') {
+            if (!phone) { res.status(400).json({ error: hasEmail ? 'This lead has no usable phone number; send it by email instead (channel email).' : 'This lead has no email address or usable phone number on file.' }); return; }
+            if (text.length > 1500) { res.status(400).json({ error: 'Too long for a text: keep it under 1500 characters, or send it by email.' }); return; }
+            const revise = String(body.message_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+            if (revise) {
+              const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${revise}&client_id=eq.${id}&status=eq.pending_review`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify({ content: text, channel: 'sms', to_address: phone, cc_address: null, email_subject: null }) });
+              const j = await r.json().catch(() => []);
+              if (!r.ok || !j[0]) { res.status(409).json({ error: 'That draft is no longer waiting (sent or discarded). Save a new one.' }); return; }
+              res.status(200).json({ ok: true, message_id: j[0].id, channel: 'sms', to: phone, from: 'business number' }); return;
+            }
+            const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages`, { method: 'POST', headers: { ...SB_HDR(), Prefer: 'return=representation' },
+              body: JSON.stringify([{ client_id: id, channel: 'sms', direction: 'outbound', status: 'pending_review', to_address: phone, content: text }]) });
+            const j = await r.json().catch(() => null);
+            if (!r.ok || !Array.isArray(j) || !j[0]) { res.status(502).json({ error: 'Could not save the draft ' + r.status }); return; }
+            res.status(200).json({ ok: true, message_id: j[0].id, channel: 'sms', to: phone, from: 'business number' }); return;
+          }
+          if (!hasEmail) { res.status(400).json({ error: 'This lead has no email address on file; send it as a text instead (channel sms).' }); return; }
           // Their last email: its subject (so the reply reads "Re: ...") and everyone they copied.
           const lastIn = (await sb(`messages?client_id=eq.${id}&channel=eq.email&direction=eq.inbound&order=created_at.desc&limit=1&select=email_subject,cc_address`))[0] || {};
           const given = String(body.subject || '').trim().slice(0, 200);
@@ -176,13 +214,13 @@ export default async function handler(req, res) {
             const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${revise}&client_id=eq.${id}&status=eq.pending_review`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify(row) });
             const j = await r.json().catch(() => []);
             if (!r.ok || !j[0]) { res.status(409).json({ error: 'That draft is no longer waiting (sent or discarded). Save a new one.' }); return; }
-            res.status(200).json({ ok: true, message_id: j[0].id, to: client.email, cc: j[0].cc_address || null, subject }); return;
+            res.status(200).json({ ok: true, message_id: j[0].id, channel: 'email', to: client.email, cc: j[0].cc_address || null, subject }); return;
           }
           const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages`, { method: 'POST', headers: { ...SB_HDR(), Prefer: 'return=representation' },
             body: JSON.stringify([{ client_id: id, channel: 'email', direction: 'outbound', status: 'pending_review', to_address: client.email, cc_address: lastIn.cc_address || null, ...row }]) });
           const j = await r.json().catch(() => null);
           if (!r.ok || !Array.isArray(j) || !j[0]) { res.status(502).json({ error: 'Could not save the draft ' + r.status }); return; }
-          res.status(200).json({ ok: true, message_id: j[0].id, to: client.email, cc: lastIn.cc_address || null, subject }); return;
+          res.status(200).json({ ok: true, message_id: j[0].id, channel: 'email', to: client.email, cc: lastIn.cc_address || null, subject }); return;
         }
         // An email Shine already sent OUTSIDE this app (2026-12-11: Aura replied to Clayton Kirkwood from his mentalist Gmail,
         // so the lead's conversation never showed it). Logged as sent, never sent again; the lead's last activity follows.
@@ -235,7 +273,29 @@ export default async function handler(req, res) {
           const m = (await sb(`messages?id=eq.${mid}&limit=1&select=*`))[0];
           if (!m) { res.status(404).json({ error: 'No such draft' }); return; }
           if (m.status !== 'pending_review') { res.status(409).json({ error: `Not sent: that message is already ${m.status}.` }); return; }
-          if (m.channel !== 'email' || !m.to_address) { res.status(400).json({ error: 'Only email drafts can be sent from Aura.' }); return; }
+          if (!m.to_address || (m.channel !== 'email' && m.channel !== 'sms')) { res.status(400).json({ error: 'That draft has no email address or phone number to send to.' }); return; }
+          if (m.channel === 'sms') {
+            const to = smsPhone(m.to_address);
+            if (!to) { res.status(400).json({ error: 'That text draft has no usable phone number.' }); return; }
+            const claimS = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${mid}&status=eq.pending_review`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify({ status: 'sent', created_at: new Date().toISOString() }) });
+            const claimedS = await claimS.json().catch(() => []);
+            if (!claimS.ok || !claimedS[0]) { res.status(409).json({ error: 'Not sent: it is being sent or was just sent elsewhere.' }); return; }
+            const auth = Buffer.from(`${process.env.TWILIO_SID}:${process.env.TWILIO_TOKEN}`).toString('base64');
+            const tw = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_SID}/Messages.json`, { method: 'POST',
+              headers: { 'Authorization': `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({ From: process.env.TWILIO_FROM, To: to, Body: String(m.content || '').slice(0, 1550) }).toString() });
+            const tj = await tw.json().catch(() => ({}));
+            if (!tw.ok || tj.error_code || !tj.sid) {
+              await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${mid}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify({ status: 'pending_review' }) });
+              res.status(502).json({ error: 'The text did not go out: ' + String(tj.message || tw.status).slice(0, 160) + '. The draft is still waiting.' }); return;
+            }
+            const nowS = new Date().toISOString();
+            const cS = (await sb(`clients?id=eq.${m.client_id}&limit=1&select=status`))[0] || {};
+            const patchS = { last_activity: nowS, last_channel: 'sms' };
+            if (/pricing\.html\?/.test(m.content) && (!cS.status || cS.status === 'new' || cS.status === 'contacted')) patchS.status = 'pricing_sent';
+            await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patchS) });
+            res.status(200).json({ ok: true, channel: 'sms', sent_to: to, from: 'business number', twilio_sid: tj.sid }); return;
+          }
           // Claim it first (marked sent, put back if the send fails), so a second "send it" (or the Replies tab at the same moment) cannot send it twice.
           const claim = await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${mid}&status=eq.pending_review`, { method: 'PATCH', headers: { ...SB_HDR(), Prefer: 'return=representation' }, body: JSON.stringify({ status: 'sent', created_at: new Date().toISOString() }) });
           const claimed = await claim.json().catch(() => []);
@@ -256,7 +316,7 @@ export default async function handler(req, res) {
           const patch = { last_activity: now, last_channel: 'email' };
           if (/pricing\.html\?/.test(m.content) && (!c.status || c.status === 'new' || c.status === 'contacted')) patch.status = 'pricing_sent';
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${m.client_id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
-          res.status(200).json({ ok: true, sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
+          res.status(200).json({ ok: true, channel: 'email', sent_to: m.to_address, cc, subject: m.email_subject, resend_id: sj.id }); return;
         }
         res.status(400).json({ error: 'what: leads | shows | find (with q) | family_note | family_note_save | bark_lead | marketplace_lead | push_check | lead_context | lead_reply_save | lead_reply_send | lead_log_sent | lead_event_date | booking_cancel' }); return;
       } catch (e) { res.status(500).json({ error: String(e.message || e) }); return; }
