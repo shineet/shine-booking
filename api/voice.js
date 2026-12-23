@@ -1,0 +1,351 @@
+import crypto from 'node:crypto';
+import { claudeText } from '../lib/claude-text.js';
+
+// The business number's phone line (+1 737-271-5308), 2026-12-23.
+//
+// Why this exists: the old TwiML Bin forwarded every call straight to Shine's
+// cell. His phone silences unknown callers, so the forwarded leg was "answered"
+// by the phone's own voicemail within seconds, Twilio counted that as answered,
+// and its recording step never ran. Callers got his personal voicemail (or
+// nothing) and no lead was ever captured.
+//
+// What it does now:
+//   1. Rings Shine with the BUSINESS number as caller ID (save it as a contact
+//      and it is never silenced) and a whisper: "Business call from ... press 1".
+//      Only a human pressing 1 bridges the call, so voicemail can't take it.
+//   2. Not bridged -> a Claude assistant answers, says it is Shine's virtual
+//      assistant, and collects name, event, date, city, guests and a callback
+//      number, a few words at a time over <Gather input="speech">.
+//   3. The lead is saved to clients as soon as the caller says anything, updated
+//      each turn (so a caller who hangs up halfway still leaves what they said),
+//      and Shine gets a push and a text with the summary at the end.
+//
+// The assistant never quotes prices, never confirms a date is free, never books.
+//
+// Conversation state rides in the action URL (?s=...), compact and capped, so no
+// table or schema change is needed. Every request is checked against Twilio's
+// X-Twilio-Signature before anything runs.
+
+const SHINE_CELL = '+16128657681';
+const BUSINESS = '+17372715308';
+const VOICE = 'Polly.Joanna-Neural';
+const MODEL = 'claude-opus-5-5';
+const MAX_TURNS = 10;          // caller turns before the assistant wraps up regardless
+const STATE_CAP = 2400;        // chars of encoded state; oldest exchanges dropped past this
+
+const esc = (s) => String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+const say = (t) => `<Say voice="${VOICE}">${esc(t)}</Say>`;
+const twiml = (inner) => `<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`;
+
+function last10(phone) {
+  const d = String(phone || '').replace(/\D/g, '');
+  return d.length > 10 ? d.slice(-10) : d;
+}
+function prettyNumber(phone) {
+  const t = last10(phone);
+  return t.length === 10 ? `+1 ${t.slice(0, 3)}-${t.slice(3, 6)}-${t.slice(6)}` : String(phone || 'Unknown caller');
+}
+// Read out a number digit by digit in the whisper ("5 1 2, 5 8 9, ...").
+function spokenNumber(phone) {
+  const t = last10(phone);
+  if (t.length !== 10) return 'an unknown number';
+  return [t.slice(0, 3), t.slice(3, 6), t.slice(6)].map((g) => g.split('').join(' ')).join(', ');
+}
+
+// ---- Twilio signature -------------------------------------------------------
+// HMAC-SHA1 over the full URL Twilio requested plus every POST param sorted by
+// name (name immediately followed by value), keyed by the auth token, base64.
+function publicUrl(req) {
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  return `https://${host}${req.url}`;
+}
+function signatureOk(req) {
+  const sig = req.headers['x-twilio-signature'];
+  const token = process.env.TWILIO_TOKEN;
+  if (!sig || !token) return false;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const data = Object.keys(body).sort().reduce((acc, k) => acc + k + (Array.isArray(body[k]) ? body[k].join('') : String(body[k] ?? '')), publicUrl(req));
+  const want = crypto.createHmac('sha1', token).update(Buffer.from(data, 'utf8')).digest('base64');
+  const a = Buffer.from(want), b = Buffer.from(String(sig));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ---- state in the URL -------------------------------------------------------
+// { f: fields, h: [[who, text], ...], n: caller turns, e: empty replies in a row, c: client id }
+function readState(q) {
+  try { return JSON.parse(Buffer.from(String(q || ''), 'base64url').toString('utf8')) || {}; } catch { return {}; }
+}
+function writeState(st) {
+  const s = { f: st.f || {}, h: (st.h || []).map(([w, t]) => [w, String(t).slice(0, 300)]), n: st.n || 0, e: st.e || 0, c: st.c || null, k: st.k || '' };
+  let out = Buffer.from(JSON.stringify(s)).toString('base64url');
+  while (out.length > STATE_CAP && s.h.length > 2) { s.h.splice(0, 2); out = Buffer.from(JSON.stringify(s)).toString('base64url'); }
+  return out;
+}
+
+// ---- Supabase ---------------------------------------------------------------
+const SB = () => ({ apikey: process.env.SUPABASE_SECRET_KEY, Authorization: `Bearer ${process.env.SUPABASE_SECRET_KEY}`, 'Content-Type': 'application/json' });
+async function sb(path, init = {}) {
+  const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/${path}`, { ...init, headers: { ...SB(), ...(init.headers || {}) } });
+  const text = await r.text();
+  if (!r.ok) { console.error('voice supabase', r.status, path.split('?')[0], text.slice(0, 300)); return null; }
+  try { return text ? JSON.parse(text) : []; } catch { return []; }
+}
+async function findClient(phone) {
+  const ten = last10(phone);
+  if (ten.length !== 10) return null;
+  const rows = await sb(`clients?phone=eq.${encodeURIComponent(phone)}&select=id,name,phone,email,event_date,event_type,guests,venue,notes&order=last_activity.desc.nullslast&limit=1`)
+            || [];
+  if (rows[0]) return rows[0];
+  const loose = await sb(`clients?phone=ilike.${encodeURIComponent(`*${ten.slice(0, 3)}*${ten.slice(3, 6)}*${ten.slice(6)}`)}&select=id,name,phone,email,event_date,event_type,guests,venue,notes&order=last_activity.desc.nullslast&limit=1`) || [];
+  return loose[0] || null;
+}
+const isPlaceholderName = (n) => !n || /^\+?[\d\s()-]+$/.test(n) || n === 'Unknown sender' || n === 'Unknown caller';
+
+// Fill what the caller told us. Never overwrites a real name or a field Shine already has.
+async function saveLead(st, from) {
+  const f = st.f || {};
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(f.event_date || '') && !isNaN(Date.parse(f.event_date)) ? f.event_date : null;
+  const callback = f.callback && last10(f.callback).length === 10 ? f.callback : null;
+  const tag = `[call ${st.sid || ''}]`;
+  const noteLine = [`${tag} Phone call (assistant)`, f.city && `City: ${f.city}`, callback && last10(callback) !== last10(from) && `Call back on: ${prettyNumber(callback)}`, f.notes].filter(Boolean).join(' | ');
+  let client = st.c ? ((await sb(`clients?id=eq.${st.c}&select=id,name,phone,email,event_date,event_type,guests,venue,notes&limit=1`)) || [])[0] : await findClient(from);
+  if (!client) {
+    const row = { name: f.name || prettyNumber(from), phone: from, status: 'new', lead_source: 'Phone call', last_channel: 'sms',
+      last_activity: new Date().toISOString(), email: f.email || null, event_type: f.event_type || null, event_date: date,
+      guests: f.guests || null, venue: f.venue || null, notes: noteLine };
+    const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null && v !== ''));
+    let made = await sb('clients', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify([clean(row)]) });
+    if (!Array.isArray(made) || !made[0]) {
+      // A refused column must never lose the lead: keep the core, fold the rest into notes.
+      const extra = [row.event_type && `Event: ${row.event_type}`, row.guests && `Guests: ${row.guests}`, row.venue && `Where: ${row.venue}`].filter(Boolean).join(' | ');
+      made = await sb('clients', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify([clean({ name: row.name, phone: from, status: 'new', lead_source: 'Phone call', last_activity: row.last_activity, event_date: date, notes: [noteLine, extra].filter(Boolean).join('\n') })]) });
+    }
+    client = Array.isArray(made) ? made[0] || null : null;
+    if (client) client._new = true;
+    return client;
+  }
+  const patch = { last_activity: new Date().toISOString() };
+  if (f.name && isPlaceholderName(client.name)) patch.name = f.name;
+  if (f.email && !client.email) patch.email = f.email;
+  if (f.event_type && !client.event_type) patch.event_type = f.event_type;
+  if (date && !client.event_date) patch.event_date = date;
+  if (f.guests && !client.guests) patch.guests = f.guests;
+  if (f.venue && !client.venue) patch.venue = f.venue;
+  // One "Phone call" line per call, rewritten each turn rather than appended.
+  const kept = String(client.notes || '').split('\n').filter((l) => !l.includes(tag)).join('\n');
+  patch.notes = [kept, noteLine].filter(Boolean).join('\n').slice(-6000);
+  await sb(`clients?id=eq.${client.id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  return { ...client, ...patch };
+}
+
+async function pushShine(title, body, clientId) {
+  try { const { notify } = await import('../lib/apns.js'); await notify({ title, body, data: clientId ? { clientId } : undefined }); }
+  catch (e) { console.error('voice push', e.message); }
+}
+async function textShine(body) {
+  try {
+    const auth = Buffer.from(`${process.env.TWILIO_SID}:${process.env.TWILIO_TOKEN}`).toString('base64');
+    const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_SID}/Messages.json`, {
+      method: 'POST', headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ To: SHINE_CELL, From: process.env.TWILIO_FROM || BUSINESS, Body: body.slice(0, 1500) }),
+    });
+    if (!r.ok) console.error('voice text', r.status, (await r.text()).slice(0, 200));
+  } catch (e) { console.error('voice text', e.message); }
+}
+
+// ---- the assistant ----------------------------------------------------------
+function systemPrompt(from, known) {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const weekday = new Date().toLocaleDateString('en-US', { timeZone: 'America/Chicago', weekday: 'long' });
+  return `You are the virtual assistant answering the phone for Shine Thankappan, "Shine the Mentalist", a corporate mentalist and magician based in Austin, Texas. Shine could not take this call. Today is ${weekday} ${today}. The caller's number is ${prettyNumber(from)}.${known ? ` This number belongs to a client already on file: ${known}.` : ''}
+
+Your job is to take the details so Shine can call back, the way a friendly, efficient receptionist would. You are talking on the phone, so:
+- Each reply is one or two short spoken sentences, about 30 words at most. Ask one question at a time. No lists, no symbols, no emoji, no markdown.
+- Collect, in a natural order, only what the caller has not already given: their name; the kind of event (corporate, party, wedding, school and so on); the date; the city or venue; roughly how many guests; and the best number to call back (if they say "this number", use the caller's number). An email address is welcome but optional.
+- If they are not booking (an existing client with a question, a vendor, anything else), take a short message and their name instead.
+- Never quote prices or fees, never say whether a date is free, never promise or book anything. If asked, say Shine will cover that when he calls back, usually the same day.
+- If asked whether you are a person, say you are Shine's virtual assistant.
+- When you have what you need, or the caller wants to finish, read back the key details in one sentence, say Shine will call them back soon, say goodbye, and set done to true.
+- If the caller is clearly a robocall, a sales pitch to Shine, or abusive, say a brief goodbye and set done to true with spam true.
+
+Return JSON only. "fields" holds everything learned so far in the whole call (repeat earlier values): event_date as YYYY-MM-DD when a real date is known (resolve "next Friday" against today), otherwise leave it out and put the caller's words in notes. "notes" is a short summary of anything else useful, such as the message they left or what they want.`;
+}
+
+const SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['say', 'done', 'spam', 'fields'],
+  properties: {
+    say: { type: 'string' },
+    done: { type: 'boolean' },
+    spam: { type: 'boolean' },
+    fields: {
+      type: 'object',
+      additionalProperties: false,
+      required: [],
+      properties: {
+        name: { type: 'string' }, event_type: { type: 'string' }, event_date: { type: 'string' }, city: { type: 'string' },
+        venue: { type: 'string' }, guests: { type: 'string' }, callback: { type: 'string' }, email: { type: 'string' }, notes: { type: 'string' },
+      },
+    },
+  },
+};
+
+async function askClaude(st, from, known) {
+  const messages = [];
+  for (const [who, text] of st.h || []) {
+    const role = who === 'a' ? 'assistant' : 'user';
+    if (messages.length && messages[messages.length - 1].role === role) messages[messages.length - 1].content += `\n${text}`;
+    else messages.push({ role, content: text });
+  }
+  if (!messages.length || messages[0].role !== 'user') messages.unshift({ role: 'user', content: '(the call connects)' });
+  if (messages[messages.length - 1].role !== 'user') messages.push({ role: 'user', content: '(silence)' });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 9000); // Twilio gives a webhook 15 s
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_KEY, 'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'server-side-fallback-2026-07-01' },
+      body: JSON.stringify({
+        model: MODEL, max_tokens: 1500,
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
+        fallbacks: 'default',
+        system: systemPrompt(from, known),
+        messages,
+      }),
+    });
+    const data = await r.json();
+    if (!r.ok) { console.error('voice claude', r.status, JSON.stringify(data).slice(0, 300)); return null; }
+    if (data.stop_reason === 'refusal') { console.error('voice claude refusal', data.stop_details?.category); return null; }
+    const out = JSON.parse(claudeText(data));
+    if (!out || typeof out.say !== 'string' || !out.say.trim()) return null;
+    return out;
+  } catch (e) { console.error('voice claude', e.name === 'AbortError' ? 'timed out' : e.message); return null; }
+  finally { clearTimeout(timer); }
+}
+
+function gather(base, st, prompt) {
+  const action = esc(`${base}?step=talk&s=${writeState(st)}`);
+  return `<Gather input="speech" action="${action}" method="POST" speechTimeout="auto" speechModel="phone_call" enhanced="true" language="en-US" actionOnEmptyResult="true" timeout="6">${say(prompt)}</Gather>`
+    + `<Redirect method="POST">${action}</Redirect>`;
+}
+
+function summaryText(st, from) {
+  const f = st.f || {};
+  const bits = [f.name || prettyNumber(from), f.event_type, f.event_date, f.city || f.venue, f.guests && `${f.guests} guests`].filter(Boolean).join(', ');
+  const cb = f.callback && last10(f.callback).length === 10 && last10(f.callback) !== last10(from) ? ` Call back on ${prettyNumber(f.callback)}.` : ` Number ${prettyNumber(from)}.`;
+  return `Missed business call, the assistant took it: ${bits}.${cb}${f.notes ? ` ${f.notes}` : ''}`;
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Content-Type', 'text/xml');
+  if (req.method !== 'POST') { res.status(405).send(twiml('')); return; }
+  if (!signatureOk(req)) { console.error('voice: bad Twilio signature'); res.status(403).send(twiml('')); return; }
+
+  const p = req.body || {};
+  const step = String(req.query.step || '');
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const base = `https://${host}/api/voice`;
+  const caller = p.Direction === 'outbound-dial' ? (req.query.from || '') : p.From;
+
+  // 1. A call comes in: ring Shine, business number as caller ID, whisper first.
+  if (!step) {
+    const from = String(p.From || '');
+    const whisper = esc(`${base}?step=whisper&from=${encodeURIComponent(from)}`);
+    const after = esc(`${base}?step=after`);
+    res.status(200).send(twiml(
+      `<Dial timeout="20" callerId="${BUSINESS}" action="${after}" method="POST"><Number url="${whisper}" method="POST">${SHINE_CELL}</Number></Dial>`));
+    return;
+  }
+
+  // 1a. Shine's leg answered (by him, or by his voicemail): only a key press bridges.
+  if (step === 'whisper') {
+    const accept = esc(`${base}?step=accept`);
+    res.status(200).send(twiml(
+      `<Gather numDigits="1" timeout="7" action="${accept}" method="POST">${say(`Business call from ${spokenNumber(caller)}. Press 1 to take it.`)}</Gather><Hangup/>`));
+    return;
+  }
+  if (step === 'accept') {
+    res.status(200).send(twiml(String(p.Digits) === '1' ? '' : '<Hangup/>'));
+    return;
+  }
+
+  // 2. The dial finished. Bridged = Shine took it, nothing more to do. Otherwise the assistant answers.
+  if (step === 'after') {
+    if (String(p.DialBridged) === 'true') { res.status(200).send(twiml('<Hangup/>')); return; }
+    const from = String(p.From || '');
+    const known = await findClient(from).catch(() => null);
+    const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
+    const hello = `Hi${first ? ` ${first}` : ''}, you've reached Shine the Mentalist. Shine can't get to the phone right now, so this is his virtual assistant. I can take the details and have him call you back. Who am I speaking with, and what's the event?`;
+    const st = { f: {}, h: [['a', hello]], n: 0, e: 0, c: known?.id || null, k: known && !isPlaceholderName(known.name) ? known.name : '' };
+    pushShine('Missed business call', `${known && !isPlaceholderName(known.name) ? known.name : prettyNumber(from)} called. The assistant is taking the details.`, known?.id);
+    res.status(200).send(twiml(gather(base, st, hello)));
+    return;
+  }
+
+  // 3. One caller turn.
+  if (step === 'talk') {
+    const from = String(p.From || '');
+    const st = readState(req.query.s);
+    st.sid = String(p.CallSid || '').slice(-8);
+    const heard = String(p.SpeechResult || '').trim();
+
+    if (!heard) {
+      st.e = (st.e || 0) + 1;
+      if (st.e >= 2) {
+        if (st.n > 0) await finish(st, from);
+        res.status(200).send(twiml(`${say(st.n > 0 ? "I'll pass on what you've told me. Shine will call you back soon. Goodbye." : "I can't hear anything, so I'll let Shine know you called. Goodbye.")}<Hangup/>`));
+        return;
+      }
+      res.status(200).send(twiml(gather(base, st, 'Sorry, I didn\'t catch that. Could you say it again?')));
+      return;
+    }
+
+    st.e = 0;
+    st.n = (st.n || 0) + 1;
+    st.h = [...(st.h || []), ['c', heard]];
+    const out = await askClaude(st, from, st.k || '');
+
+    if (!out) {
+      // Claude unavailable: keep what was said and close politely rather than leave dead air.
+      st.f = { ...(st.f || {}), notes: [st.f?.notes, `Caller said: ${heard}`].filter(Boolean).join(' / ').slice(-600) };
+      await finish(st, from);
+      res.status(200).send(twiml(`${say("Thanks. I've passed that on to Shine and he'll call you back soon. Goodbye.")}<Hangup/>`));
+      return;
+    }
+
+    st.f = { ...(st.f || {}), ...Object.fromEntries(Object.entries(out.fields || {}).filter(([, v]) => typeof v === 'string' && v.trim())) };
+    st.h.push(['a', out.say]);
+
+    if (out.spam) { res.status(200).send(twiml(`${say(out.say)}<Hangup/>`)); return; }
+
+    // Save as we go, so a caller who hangs up mid-call still leaves a lead.
+    const client = await saveLead(st, from).catch((e) => (console.error('voice save', e.message), null));
+    if (client?.id) st.c = client.id;
+
+    if (out.done || st.n >= MAX_TURNS) {
+      await finish(st, from, client);
+      res.status(200).send(twiml(`${say(out.done ? out.say : `${out.say} I'll pass all of this to Shine and he'll call you back soon. Goodbye.`)}<Hangup/>`));
+      return;
+    }
+    res.status(200).send(twiml(gather(base, st, out.say)));
+    return;
+  }
+
+  res.status(200).send(twiml('<Hangup/>'));
+}
+
+async function finish(st, from, client) {
+  const c = client || await saveLead(st, from).catch(() => null);
+  const text = summaryText(st, from);
+  const transcript = (st.h || []).map(([w, t]) => `${w === 'a' ? 'Assistant' : 'Caller'}: ${t}`).join('\n');
+  if (c?.id) {
+    await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: c.id, channel: 'sms', direction: 'inbound', status: 'received', to_address: null,
+      content: `Phone call, taken by the assistant:\n${transcript}`.slice(0, 4000) }]) });
+  }
+  await Promise.all([
+    textShine(text),
+    pushShine(c?._new ? 'New lead from a phone call' : 'Call details taken', text.replace(/^Missed business call, the assistant took it: /, ''), c?.id),
+  ]);
+}
