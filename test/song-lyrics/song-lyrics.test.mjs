@@ -1,6 +1,6 @@
 // node test/song-lyrics/song-lyrics.test.mjs
 import assert from 'node:assert/strict';
-import { answerLines, buildPrompt, parseReply, asText, chatGPTPrompt, parsePastedLyrics } from '../../lib/song-lyrics.js';
+import { answerLines, buildPrompt, parseReply, asText, chatGPTPrompt, parsePastedLyrics, cleanNotes } from '../../lib/song-lyrics.js';
 
 let n = 0; const ok = (name, f) => { f(); n++; console.log('ok', name); };
 const answers = {
@@ -55,4 +55,15 @@ ok('pasted ChatGPT reply: title, style and lyrics picked out, chatter dropped', 
   const own = parsePastedLyrics('[Chorus]\n' + lyrics); assert.equal(own.title, ''); assert.equal(own.style, '');
   assert.equal(parsePastedLyrics('la la la'), null);
 });
-console.log(`${n}/11 passed`);
+ok('extra instructions from Shine reach both prompts, cleaned, and lose to topics to avoid', () => {
+  const notes = 'Mention her new puppy Biscuit — she loves him. Make the chorus about Austin.';
+  const p = buildPrompt({ eventType: 'Birthday', answers, notes });
+  assert(p.includes('Extra instructions from Shine') && p.includes('puppy Biscuit, she loves him') && !p.includes('—'));
+  assert(p.includes('except the topics to avoid'));
+  assert(p.indexOf('Extra instructions') > p.indexOf('TOPICS TO AVOID') && p.indexOf('Extra instructions') < p.indexOf('How to write it'));
+  assert(!buildPrompt({ answers }).includes('Extra instructions'));
+  assert(!buildPrompt({ answers, notes: '   ' }).includes('Extra instructions'));
+  const c = chatGPTPrompt({ answers, notes }); assert(c.includes('Extra instructions from me') && c.includes('Biscuit'));
+  assert.equal(cleanNotes('x'.repeat(5000)).length, 2000);
+});
+console.log(`${n}/12 passed`);

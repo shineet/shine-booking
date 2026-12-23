@@ -1,6 +1,7 @@
 // Show files + party songs (Shine, 2026-12-02). POST JSON { action, ... }.
 //
-// The song flow: ShineBooking "Generate song" (style preset) -> song-job-create writes sing-along lyrics and
+// The song flow: ShineBooking "Generate song" (style preset, lyrics by Claude or ChatGPT, optional extra
+// instructions) -> song-job-create writes sing-along lyrics and
 // queues a job -> the song worker on the mini makes it in Suno and reports both takes (push "<who>'s song is
 // ready") -> Shine plays them in ShineBooking and taps Finalise -> the mini downloads that take, makes the
 // word-timed .lrc, uploads both here and marks the job ready (push "Ready for the show") -> MindGames loads
@@ -15,7 +16,7 @@
 import crypto from 'node:crypto';
 import { tokenValid } from '../lib/dashboard-token.js';
 import { claudeText } from '../lib/claude-text.js';
-import { buildPrompt, parseReply, chatGPTPrompt, parsePastedLyrics } from '../lib/song-lyrics.js';
+import { buildPrompt, parseReply, chatGPTPrompt, parsePastedLyrics, cleanNotes } from '../lib/song-lyrics.js';
 import { notify } from '../lib/apns.js';
 import {
   DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
@@ -127,10 +128,14 @@ async function resolveSunoLink(link) {
   return id;
 }
 
-async function writeLyrics(b, preset) {
+// The lyric writer: Claude (default) or ChatGPT through the OpenAI API (Shine, 2026-12-23: "use the openAI key and
+// get the lyrics made in chatgpt and get it back"). Same prompt, same JSON reply, same checks for both; `notes` is
+// what Shine typed in the app's Extra instructions box.
+export const WRITERS = ['claude', 'chatgpt'];
+const OPENAI_MODELS = () => [process.env.OPENAI_MODEL, 'gpt-5.2', 'gpt-5.1', 'gpt-5', 'gpt-4.1'].filter(Boolean);
+
+async function writeWithClaude(prompt) {
   if (!process.env.ANTHROPIC_KEY) throw new Error('ANTHROPIC_KEY is not set on the server.');
-  if (!b.intake_answers || !Object.keys(b.intake_answers).length) throw new Error('No questionnaire answers on this booking yet.');
-  const prompt = buildPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers, preset });
   let lastErr = '';
   for (const model of ['claude-opus-5-5', 'claude-opus-5']) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -143,8 +148,41 @@ async function writeLyrics(b, preset) {
     if (song) return song;
     lastErr = `${model}: reply was not usable lyrics`;
   }
-  console.error('show song lyrics failed:', lastErr);
-  throw new Error('Could not write the lyrics. Try again.');
+  console.error('show song lyrics (claude) failed:', lastErr);
+  throw new Error('Claude could not write the lyrics. Try again.');
+}
+
+async function writeWithChatGPT(prompt) {
+  const key = process.env.OPENAI_API_KEY || process.env.OPENAI_KEY;
+  if (!key) throw new Error('ChatGPT is not set up yet: OPENAI_API_KEY is missing on the booking server. Use Claude for now.');
+  let lastErr = '';
+  for (const model of OPENAI_MODELS()) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, max_completion_tokens: 8000, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
+    });
+    if (!r.ok) {
+      lastErr = `${model} ${r.status} ${(await r.text()).slice(0, 200)}`;
+      // A model this account does not have (404) or will not take these settings (400): try the next one.
+      if (r.status === 404 || r.status === 400) continue;
+      break;
+    }
+    const j = await r.json();
+    const song = parseReply(j?.choices?.[0]?.message?.content || '');
+    if (song) return { ...song, model };
+    lastErr = `${model}: reply was not usable lyrics`;
+  }
+  console.error('show song lyrics (chatgpt) failed:', lastErr);
+  throw new Error(/ 401 /.test(lastErr) ? 'ChatGPT refused the OpenAI key on the booking server.' : / 429 /.test(lastErr)
+    ? 'ChatGPT is out of credit or busy (OpenAI said 429). Try again, or use Claude.' : 'ChatGPT could not write the lyrics. Try again, or use Claude.');
+}
+
+async function writeLyrics(b, preset, { writer = 'claude', notes = '' } = {}) {
+  const hasAnswers = b.intake_answers && Object.keys(b.intake_answers).length;
+  if (!hasAnswers && !cleanNotes(notes)) throw new Error('No questionnaire answers on this booking yet. Type the details in Extra instructions.');
+  const prompt = buildPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers || {}, preset, notes });
+  return writer === 'chatgpt' ? writeWithChatGPT(prompt) : writeWithClaude(prompt);
 }
 
 function storeHost() {
@@ -279,16 +317,18 @@ export default async function handler(req, res) {
       }
       const ownStyle = String(body.style || own?.style || '').trim().slice(0, 1000);
       const voice = jobVoice(ownStyle ? { ...preset, style: ownStyle } : preset);
+      const writer = WRITERS.includes(body.writer) ? body.writer : 'claude';
+      const notes = cleanNotes(body.notes);
       let song;
       if (own) song = { title: String(body.title || '').trim().slice(0, 80) || own.title || `${whoFor(b) || 'Party'} Song`, lyrics: own.lyrics };
       else {
-        try { song = await writeLyrics(b, { ...preset, style: voice.style, duet: voice.duet }); } catch (e) { res.status(502).json({ error: e.message }); return; }
+        try { song = await writeLyrics(b, { ...preset, style: voice.style, duet: voice.duet }, { writer, notes }); } catch (e) { res.status(502).json({ error: e.message }); return; }
       }
       const now = new Date().toISOString();
       const job = {
         id: crypto.randomUUID(), booking_id: b.id, client_id: b.client_id, who: whoFor(b),
         title: song.title, preset: preset.name, style: voice.style, vocal: voice.vocal, duet: voice.duet, length: preset.length,
-        lyrics: song.lyrics, own_lyrics: !!own, status: 'queued', takes: [], chosen_take: null, mp3_url: null, lrc_url: null,
+        lyrics: song.lyrics, own_lyrics: !!own, writer: own ? 'own' : writer, writer_model: song.model || null, notes: own ? null : (notes || null), status: 'queued', takes: [], chosen_take: null, mp3_url: null, lrc_url: null,
         error: null, note: null, created_at: now, updated_at: now,
       };
       await writeDoc(docPaths.job(b.id, job.id), job);
@@ -304,7 +344,7 @@ export default async function handler(req, res) {
       const preset = all.find((p) => p.id === body.presetId) || all[0];
       const voice = preset ? jobVoice(preset) : null;
       const prompt = chatGPTPrompt({ eventType: b.event_type, clientName: b.client_name, answers: b.intake_answers,
-        preset: preset ? { ...preset, style: voice.style, duet: voice.duet } : null });
+        preset: preset ? { ...preset, style: voice.style, duet: voice.duet } : null, notes: body.notes });
       res.status(200).json({ prompt });
       return;
     }
