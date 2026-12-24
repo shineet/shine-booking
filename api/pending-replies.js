@@ -1,4 +1,5 @@
 import { claudeText } from '../lib/claude-text.js';
+import { coachReply, learnAndSave } from '../lib/reply-coach.js';
 import { threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 import { tokenValid } from '../lib/dashboard-token.js';
 
@@ -788,7 +789,15 @@ PRICING:
       }
       if (!draft) throw new Error('No draft generated');
 
-      res.status(200).json({ success: true, draft });
+      // The reply coach (2026-12-23). Skipped when he typed an instruction for this draft: then he
+      // has said what he wants, and a second rewrite would only fight it.
+      let suggestions = [];
+      if (!(instruction && String(instruction).trim())) {
+        const coached = await coachReply({ draft: draft.trim(), channel: channel === 'email' ? 'email' : 'sms', thread: userPrompt, guidance: await guidanceSuffix(), timeoutMs: 20000 });
+        draft = coached.text; suggestions = coached.suggestions;
+      }
+
+      res.status(200).json({ success: true, draft, suggestions });
       return;
     }
 
@@ -852,6 +861,15 @@ PRICING:
         headers: { 'Content-Type': 'application/json', 'apikey': process.env.SUPABASE_SECRET_KEY, 'Authorization': `Bearer ${process.env.SUPABASE_SECRET_KEY}` },
         body: JSON.stringify({ status: 'sent', content: finalText })
       });
+
+      // Learn from his edit (2026-12-23): if he changed the draft before sending, a lasting preference
+      // goes into his instructions in Settings, under "Learned from your edits". After the send, and
+      // without holding up his Send button where the platform allows.
+      if (editedText && String(editedText).trim() !== String(message.content || '').trim()) {
+        const job = learnAndSave({ draft: message.content, sent: finalText });
+        const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
+      }
 
       res.status(200).json({ success: true });
       return;
@@ -1028,20 +1046,31 @@ PRICING:
         return;
       }
 
-      const newDraft = text
+      let newDraft = text
         .replace('[BOOKING_INTENT]', '')
         .replace('[PRICING_REQUESTED]', '')
         .replace(/\[LEAD_INFO\][\s\S]*?\[\/LEAD_INFO\]/, '')
         .trim();
 
-      // Persist the new draft on the pending message so it survives a refresh.
+      // The reply coach (2026-12-23) on a fresh Redraft. Not on an instructed edit: he asked for one
+      // specific change there, and the rest of his draft must stay as it was.
+      let coach = null;
+      if (!editing) {
+        const thread = msgs.map(m => (m.role === 'user' ? 'THEM: ' : 'SHINE: ') + String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 1200)).join('\n');
+        const coached = await coachReply({ draft: newDraft, channel, thread, guidance: await guidanceSuffix(), timeoutMs: 20000 });
+        newDraft = coached.text;
+        coach = coached.suggestions.length ? { suggestions: coached.suggestions, at: new Date().toISOString() } : null;
+      }
+
+      // Persist the new draft on the pending message so it survives a refresh. An instructed edit
+      // keeps the old notes off: they were about the draft before it.
       await fetch(`${process.env.SUPABASE_URL}/rest/v1/messages?id=eq.${messageId}`, {
         method: 'PATCH',
         headers: { ...sbHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: newDraft })
+        body: JSON.stringify({ content: newDraft, coach })
       });
 
-      res.status(200).json({ success: true, draft: newDraft });
+      res.status(200).json({ success: true, draft: newDraft, suggestions: coach ? coach.suggestions : [] });
       return;
     }
 

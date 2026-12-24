@@ -1,4 +1,5 @@
 import { claudeText } from '../lib/claude-text.js';
+import { coachReply, saveCoach } from '../lib/reply-coach.js';
 import { notifyNewReply } from '../lib/apns.js';
 import { storeTwilioMedia, signedMediaUrl } from '../lib/message-media.js';
 
@@ -585,6 +586,16 @@ Call/meeting detection (separate from the actual performance date):
     // silently (client gets nothing, nothing logged). Truncate defensively.
     if (cleanReply.length > 1550) cleanReply = cleanReply.slice(0, 1550).trim() + '…';
 
+    // The reply coach (2026-12-23), as in email-reply.js. A text is a live conversation, so it gets a
+    // shorter leash: past 12 seconds the first draft goes as it is.
+    let coachNotes = [];
+    if (!noReplyNeeded) {
+      const about = client ? [client.name, client.event_type, client.event_date, client.guests ? client.guests + ' guests' : '', client.status].filter(Boolean).join(', ') : '';
+      const coached = await coachReply({ draft: cleanReply, channel: 'sms', thread: historyBlock + 'THEM (the text being answered): ' + messageText, client: about, guidance: ownerGuidance, timeoutMs: 12000 });
+      cleanReply = coached.text;
+      coachNotes = coached.suggestions;
+    }
+
     // Check global review-mode setting
     let reviewMode = false;
     try {
@@ -660,6 +671,7 @@ Call/meeting detection (separate from the actual performance date):
             const errBody = await messagesRes.text();
             console.error('Messages insert failed:', messagesRes.status, errBody);
           }
+          else if (!noReplyNeeded) await saveCoach({ clientId: client.id, createdAt: outboundTs.toISOString(), suggestions: coachNotes });
         }
 
         if (reviewMode && !noReplyNeeded) {

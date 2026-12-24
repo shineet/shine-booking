@@ -10,6 +10,7 @@ import { notifyNewReply, notifyNewLead } from '../lib/apns.js';
 import { extractMessageId, threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 import { shouldDropAsSpam } from '../lib/spam-filter.js';
 import { repeatLeadPatch } from '../lib/repeat-lead.js';
+import { coachReply, saveCoach } from '../lib/reply-coach.js';
 
 function emailIlikeParam(email) {
   return encodeURIComponent(String(email || '').trim().replace(/[%_\\]/g, m => '\\' + m));
@@ -1015,7 +1016,7 @@ Only include this block once. Do not mention this block or its contents in the v
       }
     }
 
-    const cleanReply = replyText
+    let cleanReply = replyText
       .replace('[BOOKING_INTENT]', '')
       .replace('[PRICING_REQUESTED]', '')
       .replace(/\[LEAD_INFO\][\s\S]*?\[\/LEAD_INFO\]/, '')
@@ -1031,6 +1032,20 @@ Only include this block once. Do not mention this block or its contents in the v
       reviewMode = Array.isArray(settingsRows) && settingsRows[0] ? !!settingsRows[0].review_mode : false;
     } catch(e) {
       console.error('Settings lookup failed, defaulting to auto-send:', e.message);
+    }
+
+    // The reply coach (2026-12-23): a second read as the client and as his booking coach, before the
+    // reply is sent or queued. Best effort: on any problem the first draft goes out unchanged.
+    let coachNotes = [];
+    if (!noReplyNeeded) {
+      const thread = priorMessages.slice(-12)
+        .map(m => (m.role === 'user' ? 'THEM: ' : 'SHINE: ') + String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 1200))
+        .concat(['THEM (the email being answered): ' + String(emailBody || '').replace(/\s+/g, ' ').trim().slice(0, 3000)])
+        .join('\n');
+      const about = client ? [client.name, client.event_type, client.event_date, client.guests ? client.guests + ' guests' : '', client.status].filter(Boolean).join(', ') : (fromName || 'new enquiry');
+      const coached = await coachReply({ draft: cleanReply, channel: 'email', thread, client: about, guidance: ownerGuidance, today: todayCentral() });
+      cleanReply = coached.text;
+      coachNotes = coached.suggestions;
     }
 
     const replySubject = subject?.startsWith('Re:') ? subject : `Re: ${subject || 'Your inquiry'}`;
@@ -1099,6 +1114,7 @@ Only include this block once. Do not mention this block or its contents in the v
           body: JSON.stringify(rowsToInsert)
         });
         let messagesSaved = messagesRes.ok;
+        if (messagesRes.ok && !noReplyNeeded) await saveCoach({ clientId: client.id, createdAt: outboundTs.toISOString(), suggestions: coachNotes });
         if (!messagesRes.ok) {
           const errBody = await messagesRes.text();
           console.error('Messages insert failed:', messagesRes.status, errBody);
@@ -1286,6 +1302,7 @@ Only include this block once. Do not mention this block or its contents in the v
             headers: { 'Content-Type': 'application/json', 'apikey': process.env.SUPABASE_SECRET_KEY, 'Authorization': `Bearer ${process.env.SUPABASE_SECRET_KEY}` },
             body: JSON.stringify(newLeadRows)
           });
+          if (messagesRes.ok) await saveCoach({ clientId: newClient.id, createdAt: outboundTs2.toISOString(), suggestions: coachNotes });
           if (!messagesRes.ok) {
             const errBody = await messagesRes.text();
             console.error('Messages insert failed for new lead:', messagesRes.status, errBody);
