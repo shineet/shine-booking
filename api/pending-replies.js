@@ -620,6 +620,7 @@ export default async function handler(req, res) {
           channel: m.channel,
           toAddress: m.to_address,
           draft: m.content,
+          suggestions: (m.coach && Array.isArray(m.coach.suggestions)) ? m.coach.suggestions : [],
           createdAt: m.created_at,
           subject: m.email_subject || null,
           cc: m.cc_address || null,
