@@ -178,7 +178,7 @@ const llmBody = {
 const agentBody = (llm_id) => ({
   agent_name: 'Aura: business line',
   response_engine: { type: 'retell-llm', llm_id },
-  voice_id: VOICE, voice_model: 'eleven_flash_v2_5',   // same as the Desk Aura agents (shine-desk/calls.mjs); v3 sounded slow and artificial
+  voice_id: VOICE, voice_model: 'eleven_flash_v2_5', voice_temperature: 1,   // same as the Desk Aura agents (shine-desk/calls.mjs); v3 sounded slow and artificial
   // Backchannel: small "mm-hmm", "yeah" while they talk, like a person listening (Shine 2026-12-24: more personable).
   // 2026-12-24: backchannel off again (her "mm-hmm"s landed awkwardly mid-sentence); slightly slower to jump in.
   language: 'en-US', responsiveness: 0.9, interruption_sensitivity: 0.8, enable_backchannel: false,
