@@ -418,7 +418,7 @@ async function requestPremium(call, a) {
   premiumAsked.add(call.call_id);
   pushShine('Premium lead: send the booking form', `${name || prettyNumber(from)}: ${type}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Set $2,000 to $2,500 and send the Premium link.`, client?.id || null);
   console.log('voice fn request_premium', date, avail.status);
-  if (avail.status === 'free' || avail.status === 'unknown') return { result: 'NOTED: Shine has been told right away. Tell them, in your own voice, that YOU will send them the Premium booking form shortly (say "I'll send you the booking form", never "Shine will send it"), with the final price in the two thousand to twenty-five hundred range, and that a fifty percent deposit holds the date.' };
+  if (avail.status === 'free' || avail.status === 'unknown') return { result: 'NOTED: Shine has been told right away. Tell them, in your own voice, that YOU will send them the Premium booking form shortly (say "I will send you the booking form", never "Shine will send it"), with the final price in the two thousand to twenty-five hundred range, and that a fifty percent deposit holds the date.' };
   return { result: `NOTED, but the date is ${avail.status}: Shine must confirm the date first. Tell them Shine will confirm the date and then send the booking form.` };
 }
 
