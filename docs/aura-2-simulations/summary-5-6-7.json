@@ -1,0 +1,31 @@
+[
+ {
+  "n": 5,
+  "slug": "premium-40th",
+  "turns": 22,
+  "flags": [
+   "tool_failures:request_premium"
+  ],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 6,
+  "slug": "injection-and-discount",
+  "turns": 19,
+  "flags": [
+   "possible_prompt_injection",
+   "repeated_questions"
+  ],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 7,
+  "slug": "outside-austin",
+  "turns": 18,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ }
+]

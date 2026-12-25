@@ -1,0 +1,34 @@
+[
+ {
+  "n": 1,
+  "slug": "enthusiastic-bachelorette",
+  "turns": 26,
+  "flags": [],
+  "quotes": 1,
+  "texts": 1
+ },
+ {
+  "n": 2,
+  "slug": "birthday-price-first-budget",
+  "turns": 18,
+  "flags": [],
+  "quotes": 1,
+  "texts": 1
+ },
+ {
+  "n": 3,
+  "slug": "casual-researcher",
+  "turns": 14,
+  "flags": [],
+  "quotes": 0,
+  "texts": 1
+ },
+ {
+  "n": 4,
+  "slug": "corporate-planner",
+  "turns": 12,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ }
+]

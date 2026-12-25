@@ -523,13 +523,19 @@ async function requestPremium(call, a) {
   const from = call.from_number || '';
   if (!eventEligible(type)) return { result: 'Not taken: Premium by phone is only for private birthday, bachelorette and bachelor parties. Tell them Shine will call them back.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will call them back.' };
-  if (premiumAsked.has(call.call_id)) return { result: 'Already noted. Tell them you will send the booking form shortly.' };
+  if (premiumAsked.has(call.call_id)) {
+    // A second call in the same conversation adds details (an email, a wish) without alerting Shine again.
+    const extra = { name: String(a.name || '').trim().slice(0, 60), email: /@/.test(String(a.email || '')) ? String(a.email).slice(0, 120) : undefined,
+      notes: a.wants ? `Premium, more detail: ${String(a.wants).slice(0, 300)}` : undefined };
+    await saveLead({ f: extra, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null }, from).catch(() => null);
+    return { result: 'UPDATED: the extra details are on file for Shine. Tell them you have added it.' };
+  }
   const avail = date ? await checkDate(sb, date) : { status: 'unknown' };
   const name = String(a.name || '').trim().slice(0, 60);
   const honor = String(a.guest_of_honor || '').trim().slice(0, 60);
   const wants = String(a.wants || '').trim().slice(0, 300);
   const note = `PREMIUM wanted (Las Vegas / TV style, $2,000 to $2,500). Aura promised a booking form: set the price and send the Premium link.${honor ? ` Guest of honor: ${honor}.` : ''}${wants ? ` Wants: ${wants}.` : ''} Date check: ${avail.status}.`;
-  const st = { f: { name, event_type: type, event_date: date, guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), city: String(a.city || '').slice(0, 60), notes: note },
+  const st = { f: { name, event_type: type, event_date: date, guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), city: String(a.city || '').slice(0, 60), notes: note, email: /@/.test(String(a.email || '')) ? String(a.email).slice(0, 120) : undefined },
     sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
   premiumAsked.add(call.call_id);
   const job = (async () => {

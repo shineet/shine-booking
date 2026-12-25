@@ -52,8 +52,8 @@ export default async function handler(req, res) {
 
   try {
     const { clientId, name, contact, category, tier, label, price, readyToBook, format, strollingDurationMinutes } = req.body;
-    // Aura 2.0 hardening: clientId goes into Supabase filters, so it must be a plain UUID (no query injection).
-    if (clientId && !/^[0-9a-f-]{36}$/i.test(String(clientId))) { return res.status(400).json({ error: "Invalid link" }); }
+    // Aura 2.0 hardening: clientId goes into Supabase filters, so only id characters are allowed (no &, =, commas: no query injection).
+    if (clientId && !/^[A-Za-z0-9-]{1,64}$/.test(String(clientId))) { return res.status(400).json({ error: "Invalid link" }); }
 
     // A selection has to name a package and a price.
     //

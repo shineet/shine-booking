@@ -15,6 +15,10 @@
     {
       "path": "/api/get-booking?mode=send-weekly-summary",
       "schedule": "0 13 * * 1"
+    },
+    {
+      "path": "/api/voice?step=followups",
+      "schedule": "5 * * * *"
     }
   ]
 }

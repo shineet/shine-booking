@@ -219,7 +219,7 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
   let out = JSON.parse((await run({ step: 'fn' }, { name: 'request_premium', call: { call_id: 'call_prem1234567' }, args: { name: 'Ann Lee', event_type: 'birthday party', date: '2027-03-06', paid_by: 'person' } }, { twilio: false })).body).result;
   assert.match(out, /^NOTED/); assert.match(out, /booking form/); assert.equal(texted, false);
   out = JSON.parse((await run({ step: 'fn' }, { name: 'request_premium', call: { call_id: 'call_prem1234567' }, args: { name: 'Ann Lee', event_type: 'birthday party', paid_by: 'person' } }, { twilio: false })).body).result;
-  assert.match(out, /Already noted/);
+  assert.match(out, /^UPDATED/);
   getCall.call_id = 'call_prem7654321';
   out = JSON.parse((await run({ step: 'fn' }, { name: 'request_premium', call: { call_id: 'call_prem7654321' }, args: { name: 'Bo', event_type: 'office party', paid_by: 'company' } }, { twilio: false })).body).result;
   assert.match(out, /^Not taken/);

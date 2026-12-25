@@ -1,0 +1,150 @@
+// Aura 2.0 test world (shared by scenarios.test.mjs and simulate.mjs). Was the top of the scenario suite (spec §20): the 36 scenarios, each with expected outcomes checked deterministically.
+// Fully isolated: every network call (Supabase, Retell, Twilio, Stripe, Resend, Anthropic, APNs) is answered by the
+// in-memory fakes below. Nothing real is texted, charged, booked or written.
+//   node test/aura2/scenarios.test.mjs
+// Conversation QUALITY is judged separately (test/aura2/simulate.mjs + lib/call-quality.js); this file checks rules.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+Object.assign(process.env, {
+  SUPABASE_URL: 'https://sb.test', SUPABASE_SECRET_KEY: 'k', RETELL_API_KEY: 'rk', RETELL_LINE_AGENT: 'agent_line',
+  TWILIO_TOKEN: 'tok', TWILIO_SID: 'AC1', TWILIO_FROM: '+17372715308', STRIPE_SECRET_KEY: 'sk_test_fake', RESEND_KEY: 're_fake',
+  ANTHROPIC_KEY: 'ak_fake', CRON_SECRET: 'cron', DASHBOARD_PASSWORD: 'pw', VOICE_TEST: '1',
+});
+
+// ---------------------------------------------------------------- fake Supabase (enough PostgREST for this code)
+const DB = { clients: [], messages: [], bookings: [], family_note: [{ id: 1, content: '' }], app_settings: [{ id: 1 }], quotes: [], followups: [], callbacks: [], aura_calls: [], stripe_events_seen: [] };
+const UNIQUE = {
+  quotes: [(r, all) => r.status === 'checkout' && all.some((x) => x !== r && x.status === 'checkout' && x.event_date === r.event_date), (r, all) => r.stripe_session_id && all.some((x) => x !== r && x.stripe_session_id === r.stripe_session_id)],
+  followups: [(r, all) => all.some((x) => x !== r && x.kind === r.kind && (r.quote_id ? x.quote_id === r.quote_id : (!x.quote_id && x.client_id === r.client_id)))],
+  stripe_events_seen: [(r, all) => all.some((x) => x !== r && x.session_id === r.session_id)],
+  aura_calls: [(r, all) => all.some((x) => x !== r && x.call_id === r.call_id)],
+};
+let failTable = null;   // simulate an outage of one table
+function cond(expr) {
+  // returns predicate for "col.op.value" or "and(...)" pieces used inside or=()
+  const m = expr.match(/^and\((.*)\)$/);
+  if (m) { const parts = splitTop(m[1]); const ps = parts.map(cond); return (r) => ps.every((p) => p(r)); }
+  const [col, op, ...rest] = expr.split('.'); return pred(col, `${op}.${rest.join('.')}`);
+}
+function splitTop(s) { const out = []; let d = 0, cur = ''; for (const ch of s) { if (ch === '(') d++; if (ch === ')') d--; if (ch === ',' && d === 0) { out.push(cur); cur = ''; } else cur += ch; } if (cur) out.push(cur); return out; }
+function pred(col, v) {
+  const [op, ...r] = v.split('.'); const val = decodeURIComponent(r.join('.'));
+  const cmp = (a, b) => (Date.parse(a) && Date.parse(b) && /\d{4}-/.test(String(b)) ? Date.parse(a) - Date.parse(b) : Number(a) - Number(b));
+  switch (op) {
+    case 'eq': return (x) => String(x[col] ?? '') === val;
+    case 'in': { const set = val.replace(/^\(|\)$/g, '').split(','); return (x) => set.includes(String(x[col])); }
+    case 'gt': return (x) => x[col] != null && cmp(x[col], val) > 0;
+    case 'gte': return (x) => x[col] != null && cmp(x[col], val) >= 0;
+    case 'lt': return (x) => x[col] != null && cmp(x[col], val) < 0;
+    case 'ilike': { const re = new RegExp(val.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*'), 'i'); return (x) => re.test(String(x[col] ?? '')); }
+    case 'not': return r[0] === 'is' ? (x) => x[col] != null : () => true;
+    default: return () => true;
+  }
+}
+function sbFake(url, init) {
+  const u = new URL(url); const table = u.pathname.replace('/rest/v1/', ''); const method = init.method || 'GET';
+  if (failTable === table) return new Response('{"message":"down"}', { status: 503 });
+  const rows = DB[table] || (DB[table] = []);
+  const filters = [];
+  for (const [k, v] of u.searchParams) {
+    if (['select', 'order', 'limit'].includes(k)) continue;
+    if (k === 'or') { const ps = splitTop(v.replace(/^\(|\)$/g, '')).map(cond); filters.push((r) => ps.some((p) => p(r))); continue; }
+    filters.push(pred(k, v));
+  }
+  const match = rows.filter((r) => filters.every((f) => f(r)));
+  const lim = Number(u.searchParams.get('limit')) || Infinity;
+  const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+  if (method === 'GET') return json(match.slice(0, lim));
+  const body = init.body ? JSON.parse(init.body) : {};
+  if (method === 'POST') {
+    const list = Array.isArray(body) ? body : [body]; const made = [];
+    for (const b of list) {
+      const r = { id: b.id || crypto.randomUUID(), created_at: new Date(clock()).toISOString(), ...b };
+      rows.push(r);
+      if ((UNIQUE[table] || []).some((u2) => u2(r, rows))) { rows.splice(rows.indexOf(r), 1); if (/ignore-duplicates/.test(init.headers?.Prefer || '')) continue; return json({ code: '23505', message: 'duplicate key value' }, 409); }
+      made.push(r);
+    }
+    return json(made, 201);
+  }
+  if (method === 'PATCH') {
+    const before = match.map((r) => ({ ...r }));
+    match.forEach((r) => Object.assign(r, body));
+    if (match.some((r) => (UNIQUE[table] || []).some((u2) => u2(r, rows)))) { match.forEach((r, i) => { Object.keys(r).forEach((k) => delete r[k]); Object.assign(r, before[i]); }); return json({ code: '23505', message: 'duplicate key value' }, 409); }
+    return json(match);
+  }
+  return json([]);
+}
+
+// ---------------------------------------------------------------- fake world
+let NOW = Date.parse('2027-02-01T16:00:00Z');   // 10am Austin
+const clock = () => NOW;
+const RealDate = Date;
+globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } };
+const SENT = [], PUSHES = [], EMAILS = [], STRIPE = { sessions: {}, created: [] };
+let retellCall = null, smsFails = false, registerFails = false, retellCallsSeen = [];
+globalThis.fetch = async (url, init = {}) => {
+  url = String(url);
+  const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+  if (url.startsWith('https://sb.test/rest/v1/')) return sbFake(url, init);
+  if (url.includes('api.twilio.com')) { if (smsFails) return json({ message: 'fail' }, 400); const p = new URLSearchParams(init.body); SENT.push({ to: p.get('To'), body: p.get('Body') }); return json({ sid: 'SM' + SENT.length }, 201); }
+  if (url.includes('api.resend.com')) { EMAILS.push(JSON.parse(init.body)); return json({ id: 'em' }); }
+  if (url.includes('api.anthropic.com')) return json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"overall":82,"scores":{},"recommendations":["Ask the start time earlier."],"needs_review":false}' }] });
+  if (url.includes('api.retellai.com/v2/register-phone-call')) { if (registerFails) return json({ error: 'down' }, 503); const b = JSON.parse(init.body); retellCallsSeen.push(b); return json({ call_id: 'call_reg_' + retellCallsSeen.length }, 201); }
+  if (url.includes('api.retellai.com/v2/get-call/')) return json(retellCall);
+  if (url.includes('api.retellai.com/v2/update-live-call')) return json({});
+  if (url.includes('api.stripe.com/v1/checkout/sessions/')) { const id = url.split('/').pop(); return STRIPE.sessions[id] ? json(STRIPE.sessions[id]) : json({ error: { message: 'no such session' } }, 404); }
+  if (url.includes('api.stripe.com/v1/checkout/sessions')) {
+    const p = new URLSearchParams(init.body); const id = 'cs_test_' + (STRIPE.created.length + 1);
+    const md = {}; for (const [k, v] of p) { const m = k.match(/^metadata\[(.+)\]$/); if (m) md[m[1]] = v; }
+    const s = { id, url: `https://checkout.stripe.test/${id}`, amount_total: Number(p.get('line_items[0][price_data][unit_amount]')), metadata: md, payment_status: 'unpaid', expires_at: p.get('expires_at') };
+    STRIPE.created.push(s); STRIPE.sessions[id] = s; return json(s);
+  }
+  if (url.includes('/api/select-package')) { const b = JSON.parse(init.body); return selectPackage(b); }
+  if (url.includes('api.push.apple.com') || url.includes('apns')) { PUSHES.push(url); return json({}); }
+  return json({});
+};
+// Stand-in for select-package called by the webhook: makes the booking row like the real one.
+let selectPackageFails = false;
+async function selectPackage(b) {
+  if (selectPackageFails) return new Response('{"error":"boom"}', { status: 500 });
+  const id = crypto.randomUUID();
+  DB.bookings.push({ id, client_id: b.clientId, client_name: 'Test', status: 'booked', event_date: null });
+  const c = DB.clients.find((x) => x.id === b.clientId); if (c) c.booking_id = id;
+  return new Response('{"ok":true}', { status: 200 });
+}
+
+const voice = (await import(path.join(ROOT, 'api/voice.js'))).default;
+const voiceMod = await import(path.join(ROOT, 'api/voice.js'));
+const stripe = (await import(path.join(ROOT, 'api/stripe.js'))).default;
+const policy = await import(path.join(ROOT, 'lib/aura-policy.js'));
+const { PROMPT, TOOLS } = await import(path.join(ROOT, 'lib/aura-prompt.js'));
+const { checkCall } = await import(path.join(ROOT, 'lib/call-quality.js'));
+const { makeToken } = await import(path.join(ROOT, 'lib/dashboard-token.js'));
+
+async function call(handler, { method = 'POST', query = {}, body = {}, headers = {} } = {}) {
+  const qs = new URLSearchParams(query).toString();
+  const req = { method, url: `/api/x${qs ? `?${qs}` : ''}`, query, headers: { host: 'shine-booking.vercel.app', ...headers }, body };
+  const out = { status: 0, body: '', headers: {} };
+  const res = { setHeader: (k, v) => (out.headers[k] = v), status(c) { out.status = c; return this; }, send(b) { out.body = b; return this; }, json(o) { out.body = JSON.stringify(o); return this; }, end() { return this; } };
+  await handler(req, res);
+  try { out.json = JSON.parse(out.body); } catch {}
+  return out;
+}
+function twilio(query, params) {
+  const qs = new URLSearchParams(query).toString();
+  const url = `https://shine-booking.vercel.app/api/x${qs ? `?${qs}` : ''}`;
+  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join('');
+  const sig = crypto.createHmac('sha1', 'tok').update(data).digest('base64');
+  return call(voice, { query, body: params, headers: { 'x-twilio-signature': sig } });
+}
+let callN = 0;
+function live(extra = {}) { callN++; retellCall = { call_id: `call_scn_${String(callN).padStart(6, '0')}`, agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' }, from_number: '+15125550100', ...extra }; return retellCall.call_id; }
+const fn = async (name, args) => (await call(voice, { query: { step: 'fn' }, body: { name, call: { call_id: retellCall.call_id }, args } })).json;
+const private1 = { name: 'Sarah Lopez', event_type: 'bachelorette party', paid_by: 'person', city: 'Austin', guest_of_honor: 'Megan' };
+
+export { DB, SENT, EMAILS, STRIPE, PUSHES, voice, voiceMod, stripe, policy, PROMPT, TOOLS, checkCall, makeToken, call, twilio, live, fn, private1, clock };
+export const world = { set now(v) { NOW = v; }, get now() { return NOW; }, set smsFails(v) { smsFails = v; }, set registerFails(v) { registerFails = v; }, set failTable(v) { failTable = v; }, set selectPackageFails(v) { selectPackageFails = v; }, get retellCall() { return retellCall; }, set retellCall(v) { retellCall = v; }, retellCallsSeen };

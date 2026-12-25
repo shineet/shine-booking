@@ -119,3 +119,11 @@ create table if not exists stripe_events_seen (
   session_id  text primary key,
   seen_at     timestamptz not null default now()
 );
+
+-- 8. Row level security on every new table, with no policies: only the server (service key) can read or write them.
+-- Without this, Supabase would expose quotes, calls and follow-ups to anyone holding the public (publishable) key.
+alter table quotes             enable row level security;
+alter table followups          enable row level security;
+alter table callbacks          enable row level security;
+alter table aura_calls         enable row level security;
+alter table stripe_events_seen enable row level security;
