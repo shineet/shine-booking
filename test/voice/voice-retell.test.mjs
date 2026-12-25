@@ -52,7 +52,7 @@ const reg = calls.find((c) => c.url.includes('register-phone-call'));
 const regBody = JSON.parse(reg.init.body);
 assert.equal(regBody.agent_id, 'agent_line');
 assert.equal(regBody.to_number, '+17372715308');
-assert.match(regBody.retell_llm_dynamic_variables.greeting, /Shine is away at the moment/);
+assert.match(regBody.retell_llm_dynamic_variables.greeting, /Shine.s A\.I\. booking assistant/);
 console.log('ok 1 after -> Retell SIP');
 
 // 2. Register fails: Claude Gather fallback

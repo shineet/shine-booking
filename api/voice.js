@@ -303,9 +303,10 @@ async function registerRetell(from, known) {
   if (!RETELL_KEY || !RETELL_AGENT) return null;
   const now = new Date();
   const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
+  // Aura 2.0 greeting (Shine 2026-12-25): transparent that she is an A.I., premium and welcoming.
   const greeting = first
-    ? `Hi ${first}, so nice to hear from you again! This is Aura, Shine's assistant. Shine is away at the moment, but I'd love to help. What can I do for you?`
-    : `Hi, thanks for calling! This is Aura, Shine's assistant. Shine is away at the moment, but I'd love to help and have him call you back. Who am I speaking with?`;
+    ? `Hi ${first}, welcome back to Shine the Mentalist! It's Aura, Shine's A.I. booking assistant. How can I help you today?`
+    : `Hi, thanks for calling Shine the Mentalist! I'm Aura, Shine's A.I. booking assistant. I'd love to help you plan something special. Who am I speaking with?`;
   const knownText = known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '';
   try {
     const c = await retell('POST', '/v2/register-phone-call', {
