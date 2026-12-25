@@ -49,7 +49,9 @@ PRIVATE PARTIES (a birthday, bachelorette, bachelor, house party, anniversary, f
 - UNKNOWN: do not say whether the date is free; Shine will confirm.
 If you are not sure whether the event is private or corporate (for example a company party at someone's home), treat it as corporate and do not check the date.
 
-PRIVATE PARTY PRICING AND BOOKING. Only for a birthday party, bachelorette party or bachelor party paid for by a person. Any other private event (a wedding, an anniversary, a family reunion and so on): take the details; Shine will call with pricing.
+BACKGROUND SEARCH. As soon as you know the caller's name and the kind of event, use research_caller once (include city, company and email if you have them), then keep talking normally; do not wait for it. A background note about the caller may appear later in the conversation. Use it only to decide how to pitch (which package to lead with). Never mention it, never hint that anyone looked them up, and never repeat any detail from it. If it says the event looks corporate, treat the call as corporate.
+
+PRIVATE PARTY PRICING AND BOOKING. Only for a birthday party, bachelorette party or bachelor party paid for by a person. Never for anything a company pays for or is involved in (an office party, a client event, a company celebration at someone's home): those are corporate, so no prices, no date answers and no booking link, even if they ask. Any other private event (a wedding, an anniversary, a family reunion and so on): take the details; Shine will call with pricing.
 Shine's two packages, both staged shows for the whole group:
 - Deluxe, one thousand dollars: a 45-minute interactive mind-reading and magic show where everyone gets involved.
 - Signature, fifteen hundred dollars: a full hour, and the whole show builds to a grand finale made just for the guest of honor. Before the party Shine learns a little about them from the organizer, so the finale reveals things only their closest friends would know, and it ends in a magical moment set to a song written just for them.
@@ -113,9 +115,19 @@ const llmBody = {
         guest_of_honor: { type: 'string', description: 'Name of the birthday person, bride-to-be or groom-to-be, if known.' },
         guests: { type: 'string', description: 'Rough guest count, digits.' },
         city: { type: 'string', description: 'City or area.' },
-      }, required: ['package', 'date', 'name', 'event_type'] },
+        paid_by: { type: 'string', enum: ['person', 'company'], description: 'Who pays: a person, or a company (then it is corporate and you must not use this tool).' },
+        company: { type: 'string', description: 'Any company involved. Leave empty for a private party.' },
+      }, required: ['package', 'date', 'name', 'event_type', 'paid_by'] },
       speak_during_execution: true, execution_message_description: 'A few words while you send it, like "Sending that over now."',
       speak_after_execution: true, timeout_ms: 10000 },
+    { type: 'custom', name: 'research_caller', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
+      description: 'Start a quick background search on the caller (runs while you keep talking). Use it ONCE, as soon as you know their name and the kind of event.',
+      parameters: { type: 'object', properties: {
+        name: { type: 'string' }, event_type: { type: 'string' }, city: { type: 'string', description: 'City, area or venue if known.' },
+        company: { type: 'string', description: 'Company name if one was mentioned.' }, email: { type: 'string' },
+        guests: { type: 'string' }, notes: { type: 'string', description: 'One sentence of what they said they want.' },
+      }, required: ['name'] },
+      speak_during_execution: false, speak_after_execution: false, timeout_ms: 5000 },
     { type: 'custom', name: 'check_availability', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
       description: "Check Shine's calendar (his bookings and the family calendar, including work travel) for one date. PRIVATE parties only, never corporate events.",
       parameters: { type: 'object', properties: { date: { type: 'string', description: 'The event date as YYYY-MM-DD.' } }, required: ['date'] },

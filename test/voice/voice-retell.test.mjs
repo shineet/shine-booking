@@ -144,23 +144,52 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
     return realFetch2(url, init);
   };
   const link = async (args) => JSON.parse((await run({ step: 'fn' }, { name: 'send_booking_link', call: { call_id: 'call_link1234567' }, args }, { twilio: false })).body).result;
-  let out = await link({ package: 'signature', date: '2027-03-06', name: 'Jenny Lee', event_type: 'bachelorette party', guest_of_honor: 'Amy' });
+  let out = await link({ package: 'signature', date: '2027-03-06', name: 'Jenny Lee', event_type: 'bachelorette party', guest_of_honor: 'Amy', paid_by: 'person' });
   assert.match(out, /^SENT/);
   assert.match(sent[0], /only=signature&dur=60&price=1500&dep=50&cid=cl1/);
   assert.match(sent[0], /To=\+15125550199/);
   assert.match(sent[0], /Hi Jenny, this is Aura/);
-  out = await link({ package: 'deluxe', date: '2027-01-20', name: 'Jenny', event_type: 'birthday party' });
+  out = await link({ package: 'deluxe', date: '2027-01-20', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
   assert.match(out, /date is hold/);                                    // a gig that day: no link
-  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'wedding' });
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'wedding' , paid_by: 'person' });
   assert.match(out, /only for birthday/);
-  out = await link({ package: 'cheap', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' });
+  out = await link({ package: 'cheap', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
   assert.match(out, /Unknown package/);
-  out = await link({ package: 'deluxe30', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' });
+  out = await link({ package: 'deluxe30', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
   assert.match(sent[1], /only=deluxe&dur=30&price=750/);
-  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' });
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
   assert.match(out, /Already sent twice/);
+  linksSent_reset: {
+    getCall.call_id = 'call_link2222222';
+  }
+  out = JSON.parse((await run({ step: 'fn' }, { name: 'send_booking_link', call: { call_id: 'call_link2222222' }, args: { package: 'deluxe', date: '2027-03-06', name: 'Bob', event_type: 'birthday party', paid_by: 'company' } }, { twilio: false })).body).result;
+  assert.match(out, /corporate/);
+  out = JSON.parse((await run({ step: 'fn' }, { name: 'send_booking_link', call: { call_id: 'call_link2222222' }, args: { package: 'deluxe', date: '2027-03-06', name: 'Bob', event_type: 'birthday party', paid_by: 'person', company: 'Dell' } }, { twilio: false })).body).result;
+  assert.match(out, /corporate/);
   globalThis.fetch = realFetch2;
   console.log('ok 8 booking link: sent / hold / wrong type / bad package / 30-min / max two');
+}
+
+// 9. research_caller: answers at once, then injects the finding into the live call and notes the lead
+{
+  getCall = { call_id: 'call_res12345678', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' }, from_number: '+15125550111' };
+  const seen = { inject: null, patch: null };
+  const realFetch3 = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    url = String(url);
+    if (url.includes('api.anthropic.com')) return new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"kind":"private","affordability":"HIGH","lead_with":"signature","facts":"Owns a dental practice in Westlake.","cautions":""}' }] }), { status: 200 });
+    if (url.includes('update-live-call')) { seen.inject = JSON.parse(init.body); return new Response('{}', { status: 200 }); }
+    if (url.includes('/rest/v1/clients?id=eq.') && init.method === 'PATCH') { seen.patch = JSON.parse(init.body); }
+    return realFetch3(url, init);
+  };
+  const out = JSON.parse((await run({ step: 'fn' }, { name: 'research_caller', call: { call_id: 'call_res12345678' }, args: { name: 'Frank Diaz', event_type: 'birthday party', city: 'Westlake' } }, { twilio: false })).body).result;
+  assert.match(out, /^Started/);
+  assert.match(seen.inject.call_control.additional_context, /Lead with Signature/);
+  assert.match(seen.inject.call_control.additional_context, /NEVER mention it/);
+  assert.equal(seen.inject.call_control.trigger_response, false);
+  assert.match(seen.patch.notes, /\[research [^\]]+\] Research \(during the call\): private, affordability HIGH/);
+  globalThis.fetch = realFetch3;
+  console.log('ok 9 research: started, injected into the call, noted on the lead');
 }
 
 // 7. Retell not configured: straight to Claude

@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import { claudeText } from '../lib/claude-text.js';
 import { checkDate } from '../lib/availability.js';
+import { researchCaller, contextFor, noteFor } from '../lib/caller-research.js';
+
+// The in-call research runs after the function has answered Retell (waitUntil) and needs up to ~45 s.
+export const config = { maxDuration: 60 };
 
 // The business number's phone line (+1 737-271-5308), 2026-12-23.
 //
@@ -296,6 +300,12 @@ async function retellFn(body) {
   const c = await retell('GET', `/v2/get-call/${encodeURIComponent(id)}`, null, 4000).catch(() => null);
   if (!c || c.agent_id !== RETELL_AGENT || !['ongoing', 'registered'].includes(c.call_status)) return { result: 'Not available right now. Take their details; Shine will confirm the date.' };
   if (body?.name === 'send_booking_link') return sendBookingLink(c, body.args || {});
+  if (body?.name === 'research_caller') {
+    const job = researchJob(c, body.args || {}).catch((e) => console.error('voice research job', e.message));
+    const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
+    return { result: 'Started. Carry on with the call; a background note may arrive later. Never mention it.' };
+  }
   if (body?.name !== 'check_availability') return { result: 'Unknown function.' };
   const date = String(body?.args?.date || '').trim();
   const r = await checkDate(sb, date);
@@ -307,6 +317,31 @@ async function retellFn(body) {
   }[r.status] || 'UNKNOWN';
   console.log('voice fn check_availability', date, r.status);
   return { result: say, status: r.status };
+}
+
+// Research while the call goes on: the result is pushed into the live call as background for Aura (Retell
+// update-live-call, no reply triggered) and kept on the lead as one "[research ...]" line for Shine.
+const researched = new Set();
+async function researchJob(call, a) {
+  if (researched.has(call.call_id)) return;
+  researched.add(call.call_id);
+  const from = call.from_number || '';
+  const lead = { name: String(a.name || '').slice(0, 80), phone: from, email: String(a.email || '').slice(0, 120), company: String(a.company || '').slice(0, 120),
+    event_type: String(a.event_type || '').slice(0, 80), city: String(a.city || '').slice(0, 80), guests: String(a.guests || '').slice(0, 20), notes: String(a.notes || '').slice(0, 400) };
+  const r = await researchCaller(lead);
+  if (!r) { console.log('voice research: nothing'); return; }
+  console.log('voice research', r.kind, r.affordability, r.lead_with);
+  try {
+    await retell('PATCH', `/v2/update-live-call/${encodeURIComponent(call.call_id)}`, { call_control: { additional_context: contextFor(r), trigger_response: false } }, 6000);
+  } catch (e) { console.error('voice research inject', e.message); }
+  // On the lead for Shine (made now if it is not there yet; the end-of-call save fills the rest).
+  const rid = String(call.call_id).slice(-10);
+  const client = await saveLead({ f: { name: lead.name, event_type: lead.event_type }, sid: rid, c: call.metadata?.client_id || null }, from).catch(() => null);
+  if (client?.id) {
+    const tag = `[research ${rid}]`;
+    const kept = String(client.notes || '').split('\n').filter((l) => !l.includes(tag)).join('\n');
+    await sb(`clients?id=eq.${client.id}`, { method: 'PATCH', body: JSON.stringify({ notes: [kept, noteFor(r, tag)].filter(Boolean).join('\n').slice(-6000) }) });
+  }
 }
 
 // Aura closes a private party: the lead is made (or found) now, and the caller gets the single-card pricing link
@@ -327,6 +362,7 @@ async function sendBookingLink(call, a) {
   const from = call.from_number || '';
   if (!pkg) return { result: 'Unknown package. Use deluxe, deluxe30 or signature.' };
   if (!/birthday|bachelorette|bachelor/.test(type)) return { result: 'Not sent: online booking is only for birthday, bachelorette and bachelor parties. Tell them Shine will call with pricing.' };
+  if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not sent: a company is involved, so this is a corporate event. No price or booking: tell them Shine will call them back.' };
   if (last10(from).length !== 10) return { result: 'Not sent: no number to text. Tell them Shine will text the link.' };
   const n = linksSent.get(call.call_id) || 0;
   if (n >= 2) return { result: 'Already sent twice. Tell them to check their messages; Shine can resend it.' };
@@ -338,6 +374,10 @@ async function sendBookingLink(call, a) {
     notes: `Aura sent the ${pkg.label} link at $${pkg.price}, 50% deposit${honor ? `. Guest of honor: ${honor}` : ''}` }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
   const client = await saveLead(st, from).catch((e) => (console.error('voice link lead', e.message), null));
   if (!client?.id) return { result: 'Not sent: the booking app could not be reached. Tell them Shine will text the link shortly.' };
+  // The in-call research (or anything on file) says a company is behind it: corporate, no link.
+  if (/\[research [^\]]+\] Research \(during the call\): corporate/.test(String(client.notes || '')) || /\bcorporate\b/i.test(String(client.event_type || ''))) {
+    return { result: 'Not sent: this looks like a corporate event. No price or booking: tell them Shine will call them back.' };
+  }
   const q = new URLSearchParams({ type: 'private', only: pkg.only, dur: String(pkg.dur), price: String(pkg.price), dep: '50', cid: client.id });
   const link = `https://shine-booking.vercel.app/pricing.html?${q}`;
   const first = name.split(/\s+/)[0];
