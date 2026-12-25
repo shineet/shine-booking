@@ -433,7 +433,9 @@ async function retellDone(body) {
     pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`,
     pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('quote') && `Quote: ${pick('quote')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
   if (extra) f.notes = [extra, f.notes].filter(Boolean).join(' | ');
-  const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', t.content]), c: c.metadata?.client_id || null, sid: rid, rid };
+  const noDash = (x) => String(x).replace(/\s*[—–]\s*/g, ', ');
+  for (const k of Object.keys(f)) f[k] = noDash(f[k]);
+  const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', noDash(t.content)]), c: c.metadata?.client_id || null, sid: rid, rid };
   await finish(st, from, null, 'Aura');
   return 'saved';
 }
