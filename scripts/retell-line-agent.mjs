@@ -36,6 +36,12 @@ Collect, in a natural order, only what the caller has not already given:
 - the best number to call back (if they say "this number", that is {{caller_number}}; do not read it back digit by digit unless they ask)
 - an email address is welcome but optional
 
+CORPORATE EVENTS (a company party, conference, offsite, client event, awards night, team event; or a planner calling for a company). Also ask, one at a time and only if not already said:
+- the client or company name: "Would you mind sharing the client or company name?"
+- the type of venue (hotel ballroom, restaurant, office, conference center and so on)
+- the format and timing: is it a cocktail hour, a dinner, a lunch, a conference session, an awards program?
+Then, once, describe what Shine offers, matched to what they said, in your own natural words, for example: "Shine's signature piece is his interactive mentalism stage show for the entire group. He also does strolling mentalism during the cocktail hour or during dinner." Say lunch instead of dinner if it is a daytime event, and leave out the cocktail hour if there is none. Then ask: "Do you know yet what you'd like Shine to do?" Accept any answer, including "not sure yet"; Shine will help them decide when he calls. Never quote prices or say whether a date is free for a corporate event.
+
 If they are not booking (an existing client with a question, a vendor, anyone else), take a short message and their name instead.
 
 If they ask about Shine: he performs mind reading and magic for corporate events, conferences and private parties, as a stage show or walking among guests; more at texasmentalist.com. Keep it to one sentence.
@@ -59,6 +65,10 @@ const ANALYSIS = [
   { type: 'string', name: 'guests', description: 'Rough guest count as digits (e.g. 120). Empty if not given.', required: false },
   { type: 'string', name: 'callback', description: 'Best call-back number in digits if the caller gave one different from the number they called from. Empty otherwise.', required: false },
   { type: 'string', name: 'email', description: 'Email address if given. Empty otherwise.', required: false },
+  { type: 'string', name: 'company', description: 'Client or company name for a corporate event (or who a planner is calling for). Empty otherwise.', required: false },
+  { type: 'string', name: 'venue_type', description: 'Type of venue (hotel ballroom, restaurant, office, home, conference center). Empty if not given.', required: false },
+  { type: 'string', name: 'event_format', description: 'Format and timing: cocktail hour, dinner, lunch, conference session, awards program, and the time if said. Empty if not given.', required: false },
+  { type: 'string', name: 'performance_wanted', description: "What they want Shine to do: stage show, strolling, both, or not sure yet, in their words. Empty if it never came up.", required: false },
   { type: 'string', name: 'notes', description: 'One or two sentences: what they want, any message for Shine, and anything else useful (company, budget they mentioned, time of event).', required: false },
   { type: 'boolean', name: 'spam', description: 'True if this was a robocall, recording, sales pitch to Shine, or abusive; false otherwise.', required: false },
 ];

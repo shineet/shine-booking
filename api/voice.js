@@ -309,6 +309,10 @@ async function retellDone(body) {
   const pick = (k) => (typeof a[k] === 'string' && a[k].trim() ? a[k].trim() : (typeof a[k] === 'number' ? String(a[k]) : ''));
   const f = Object.fromEntries(['name', 'event_type', 'event_date', 'city', 'venue', 'guests', 'callback', 'email', 'notes'].map((k) => [k, pick(k)]).filter(([, v]) => v));
   if (!f.notes && c.call_analysis?.call_summary) f.notes = String(c.call_analysis.call_summary).slice(0, 400);
+  // Corporate details have no column of their own: they lead the notes line.
+  const extra = [pick('company') && `Company: ${pick('company')}`, pick('venue_type') && `Venue type: ${pick('venue_type')}`,
+    pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`].filter(Boolean).join(' | ');
+  if (extra) f.notes = [extra, f.notes].filter(Boolean).join(' | ');
   const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', t.content]), c: c.metadata?.client_id || null, sid: rid, rid };
   await finish(st, from, null, 'Aura');
   return 'saved';
