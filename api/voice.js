@@ -300,7 +300,7 @@ async function retellFn(body) {
   const r = await checkDate(sb, date);
   const say = {
     away: 'AWAY: Shine is travelling and not available on that date. Tell them kindly, and ask if another date could work.',
-    hold: 'HOLD: Shine already has something on that date. Do not say what. Say you will pencil them in and Shine will confirm whether he can fit it in.',
+    hold: 'HOLD: something is on Shine\'s calendar that day. Never say what. Say something like: "It looks like Shine may have something on his calendar that day. I\'ll have him check and confirm back to you." Then carry on taking the details.',
     free: 'FREE: Shine is free on that date. You may tell them he looks free that day.',
     unknown: 'UNKNOWN: the calendar could not be checked. Do not say whether the date is free; Shine will confirm.',
   }[r.status] || 'UNKNOWN';

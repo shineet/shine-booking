@@ -12,8 +12,8 @@ assert.equal(d('2027-01-13').status, 'away');                 // inside a work t
 assert.equal(d('2027-01-12').status, 'away');                 // first day
 assert.equal(d('2027-01-16').status, 'free');                 // day after
 assert.equal(d('2027-01-20').status, 'hold');                 // gig in the family calendar
-assert.equal(d('2027-01-25').status, 'free');                 // family dinner: free but noted
-assert.deepEqual(d('2027-01-25').notes, ["Jan 25 Nadia's bday dinner"]);
+assert.equal(d('2027-01-25').status, 'hold');                 // a family birthday: hold, Shine checks
+assert.deepEqual(d('2027-01-25').reasons, ["Jan 25 Nadia's bday dinner"]);
 assert.equal(d('2027-02-04').status, 'away');                 // "Feb 3 to 5 not available"
 assert.equal(d('2027-01-02').status, 'away');                 // range across the new year
 assert.equal(d('2026-12-30').status, 'away');
