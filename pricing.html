@@ -579,6 +579,19 @@
     </style>
 </head>
 <body>
+<script>
+// Rollback guard (aura-2-rollback): an Aura 2.0 quote link (?qt=) carries its price on the server, which this
+// version cannot read. Show a holding note instead of default prices; Shine texts a fresh link.
+(function () {
+  if (!new URLSearchParams(window.location.search).get('qt')) return;
+  document.addEventListener('DOMContentLoaded', function () {
+    document.body.innerHTML = '<div style="max-width:520px;margin:18vh auto;padding:0 24px;font-family:-apple-system,system-ui,sans-serif;color:#eee;text-align:center">' +
+      '<h2 style="font-weight:600">This link is being updated</h2>' +
+      '<p style="opacity:.8;line-height:1.5">Your quote is safe. Shine will text you a fresh link shortly. Nothing has been charged.</p></div>';
+    document.body.style.background = '#0b0b10';
+  });
+})();
+</script>
     <div class="page" id="main-page">
         <div class="header">
             <div class="star">✦</div>
