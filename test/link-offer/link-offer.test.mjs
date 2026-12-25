@@ -10,8 +10,12 @@ t('standard private cards (defaults and custom d1..d3)', () => {
   assert.equal(offerPrice('type=corporate', { category: 'private', tier: 'deluxe' }), null);          // not offered on this link
 });
 t('agreed single package with deposit percent and card fee (pricing.html rounding)', () => {
+  const off = offerPrice('type=private&only=signature&price=1650&dep=30&sc=3', { category: 'private', tier: 'signature' });
+  assert.deepEqual([off.price, off.baseDep, off.amount, off.sc], [1650, 495, 495, 0]);          // card fee off until approved
+  process.env.CARD_FEE_APPROVED = '1';
   const o = offerPrice('type=private&only=signature&price=1650&dep=30&sc=3', { category: 'private', tier: 'signature' });
   assert.deepEqual([o.price, o.baseDep, o.amount], [1650, 495, 495 + Math.round(495 * 3 / 100)]);
+  delete process.env.CARD_FEE_APPROVED;
   assert.equal(offerPrice('type=private&only=signature&price=1650', { category: 'private', tier: 'deluxe' }), null);
 });
 t('custom quote options with travel', () => {

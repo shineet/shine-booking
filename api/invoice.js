@@ -55,7 +55,7 @@ module.exports = async function handler(req, res) {
       // bookingId (nothing for invoice-view.html to look up payment status against).
       let payBtnHtml = '', payLineText = '';
       try {
-        const sc = Number(invoiceData.cardSurchargePercent) || 0;
+        const sc = process.env.CARD_FEE_APPROVED === '1' ? (Number(invoiceData.cardSurchargePercent) || 0) : 0;   // card fee off until approved
         const baseDep = Math.round((invoiceData.total || 0) * dep / 100);
         const depDollars = sc ? Math.round(baseDep + baseDep * sc / 100) : baseDep;
         const scLabel = sc ? ` + ${sc}% card fee` : '';

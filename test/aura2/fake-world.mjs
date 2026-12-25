@@ -12,7 +12,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 Object.assign(process.env, {
   SUPABASE_URL: 'https://sb.test', SUPABASE_SECRET_KEY: 'k', RETELL_API_KEY: 'rk', RETELL_LINE_AGENT: 'agent_line',
   TWILIO_TOKEN: 'tok', TWILIO_SID: 'AC1', TWILIO_FROM: '+17372715308', STRIPE_SECRET_KEY: 'sk_test_fake', RESEND_KEY: 're_fake',
-  ANTHROPIC_KEY: 'ak_fake', CRON_SECRET: 'cron', DASHBOARD_PASSWORD: 'pw', VOICE_TEST: '1',
+  ANTHROPIC_KEY: 'ak_fake', CRON_SECRET: 'cron', STRIPE_WEBHOOK_SECRET: 'whsec_test', DASHBOARD_PASSWORD: 'pw', VOICE_TEST: '1',
 });
 
 // ---------------------------------------------------------------- fake Supabase (enough PostgREST for this code)
@@ -37,11 +37,13 @@ function pred(col, v) {
   const cmp = (a, b) => (Date.parse(a) && Date.parse(b) && /\d{4}-/.test(String(b)) ? Date.parse(a) - Date.parse(b) : Number(a) - Number(b));
   switch (op) {
     case 'eq': return (x) => String(x[col] ?? '') === val;
-    case 'in': { const set = val.replace(/^\(|\)$/g, '').split(','); return (x) => set.includes(String(x[col])); }
+    case 'neq': return (x) => String(x[col] ?? '') !== val;
+    case 'like': { const re = new RegExp('^' + val.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\s\\S]*') + '$'); return (x) => re.test(String(x[col] ?? '')); }
+    case 'in': { const set = val.replace(/^\(|\)$/g, '').split(',').map((v) => v.replace(/^"|"$/g, '')); return (x) => set.includes(String(x[col])); }
     case 'gt': return (x) => x[col] != null && cmp(x[col], val) > 0;
     case 'gte': return (x) => x[col] != null && cmp(x[col], val) >= 0;
     case 'lt': return (x) => x[col] != null && cmp(x[col], val) < 0;
-    case 'ilike': { const re = new RegExp(val.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*'), 'i'); return (x) => re.test(String(x[col] ?? '')); }
+    case 'ilike': { const re = new RegExp(val.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\s\\S]*'), 'i'); return (x) => re.test(String(x[col] ?? '')); }
     case 'not': return r[0] === 'is' ? (x) => x[col] != null : () => true;
     case 'is': return val === 'null' ? (x) => x[col] == null : (x) => String(x[col]) === val;
     default: return () => true;
@@ -86,7 +88,7 @@ let NOW = Date.parse('2027-02-01T16:00:00Z');   // 10am Austin
 const clock = () => NOW;
 const RealDate = Date;
 globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } };
-const SENT = [], PUSHES = [], EMAILS = [], STRIPE = { sessions: {}, created: [], idem: {} };
+const SENT = [], PUSHES = [], EMAILS = [], STRIPE = { sessions: {}, created: [], idem: {}, refunds: [] };
 let retellCall = null, smsFails = false, registerFails = false, retellCallsSeen = [];
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
@@ -98,6 +100,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (url.includes('api.retellai.com/v2/register-phone-call')) { if (registerFails) return json({ error: 'down' }, 503); const b = JSON.parse(init.body); retellCallsSeen.push(b); return json({ call_id: 'call_reg_' + retellCallsSeen.length }, 201); }
   if (url.includes('api.retellai.com/v2/get-call/')) return json(retellCall);
   if (url.includes('api.retellai.com/v2/update-live-call')) return json({});
+  if (url.includes('api.stripe.com/v1/refunds')) { const pi = new URL(url).searchParams.get('payment_intent'); return json({ data: STRIPE.refunds.filter((r) => r.payment_intent === pi) }); }
   if (url.includes('api.stripe.com/v1/checkout/sessions/')) { const id = url.split('/').pop(); return STRIPE.sessions[id] ? json(STRIPE.sessions[id]) : json({ error: { message: 'no such session' } }, 404); }
   if (url.includes('api.stripe.com/v1/checkout/sessions')) {
     const p = new URLSearchParams(init.body);
@@ -105,7 +108,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (idem && STRIPE.idem[idem]) return json(STRIPE.idem[idem]);   // Stripe: same key, same session
     const id = 'cs_test_' + (STRIPE.created.length + 1);
     const md = {}; for (const [k, v] of p) { const m = k.match(/^metadata\[(.+)\]$/); if (m) md[m[1]] = v; }
-    const s = { id, url: `https://checkout.stripe.test/${id}`, amount_total: Number(p.get('line_items[0][price_data][unit_amount]')), currency: p.get('line_items[0][price_data][currency]'), metadata: md, payment_status: 'unpaid', expires_at: p.get('expires_at') };
+    const s = { id, url: `https://checkout.stripe.test/${id}`, amount_total: Number(p.get('line_items[0][price_data][unit_amount]')), currency: p.get('line_items[0][price_data][currency]'), metadata: md, payment_intent: 'pi_' + id, payment_status: 'unpaid', expires_at: p.get('expires_at') };
     STRIPE.created.push(s); STRIPE.sessions[id] = s; if (idem) STRIPE.idem[idem] = s; return json(s);
   }
   if (url.includes('/api/select-package')) { const b = JSON.parse(init.body); return selectPackage(b); }

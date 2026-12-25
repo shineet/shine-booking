@@ -191,7 +191,7 @@ const bookingWrites = () => calls.filter(c => c.url.includes('/rest/v1/bookings'
   calls = []; CLIENT = { id: 'client-7', name: 'Hold Me', email: 'h@example.com', last_channel: 'email' }; BOOKING = null;
   await handler({ method: 'POST', body: { clientId: 'client-7', category: 'private', tier: 'signature', label: 'Signature', price: 1500, requestHold: true } }, res2());
   check('"hold my date" is a hold request, not a booking', CLIENT.status === 'hold_requested' && bookingWrites().filter(c => c.method === 'POST').length === 0 && out.booked === false);
-  check('and Shine is emailed to confirm it', calls.some(c => /hold the date/.test(JSON.stringify(c.body || ''))));
+  check('and Shine is emailed to confirm it', calls.some(c => /booking request/.test(JSON.stringify(c.body || ''))));
 
   console.log(`\n${total - fails}/${total} passed`);
   process.exit(fails ? 1 : 0);

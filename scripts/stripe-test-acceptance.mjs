@@ -17,7 +17,11 @@ if (!offline) {
 }
 world.now = Date.now();
 const date = new Date(Date.now() + 120 * 86400e3).toISOString().slice(0, 10);
-const hook = (id) => call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id } } }, headers: { 'stripe-signature': 'unsigned-test' } });
+const crypto = await import('node:crypto');
+// The webhook is simulated locally, signed with the test world's own secret, exactly as Stripe signs it.
+const hook = (id) => { const raw = JSON.stringify({ type: 'checkout.session.completed', data: { object: { id } } }); const ts = Math.floor(Date.now() / 1000);
+  const sig = `t=${ts},v1=${crypto.createHmac('sha256', process.env.STRIPE_WEBHOOK_SECRET).update(`${ts}.${raw}`).digest('hex')}`;
+  return call(stripe, { body: raw, headers: { 'stripe-signature': sig } }); };
 const { retrieveSession } = await import('../lib/stripe.js');
 
 live({ from_number: '+15125550999' });

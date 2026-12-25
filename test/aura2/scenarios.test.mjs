@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DB, SENT, EMAILS, STRIPE, SP_CALLS, voice, voiceMod, stripe, policy, PROMPT, TOOLS, checkCall, makeToken, call, twilio, live, fn, private1, world } from './fake-world.mjs';
-const hook = (id) => call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id } } }, headers: { 'stripe-signature': 't=1' } });
+const SIGN = (raw, secret = 'whsec_test', ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex')}`;
+const hook = (id) => { const raw = JSON.stringify({ type: 'checkout.session.completed', data: { object: { id } } }); return call(stripe, { body: raw, headers: { 'stripe-signature': SIGN(raw) } }); };
 const cron = () => call(voice, { method: 'GET', query: { step: 'followups' }, headers: { authorization: 'Bearer cron' } });
 const checkout = (id) => call(stripe, { body: { action: 'quote-checkout', q: id } });
 const withLink = { ...private1, permission: 'yes' };
@@ -119,7 +120,7 @@ await scenario(13, 'Out of town (any city): Signature/Premium only, T&E added an
   assert.ok(policy.travelPackageAllowed('premium')); assert.ok(!policy.travelPackageAllowed('deluxe'));
   assert.match(PROMPT, /say up front, simply, that travel and expenses are added to the package price/);
   assert.match(PROMPT, /I'll check Shine's availability and get back to you/); assert.match(PROMPT, /Never make it sound like the location is a problem/);
-  assert.match(PROMPT, /Refunds, cancelling, moving the date.*never guess. Say you'll check with Shine and get back to them/);
+  assert.match(PROMPT, /cancelling 5 to 9 days before, moving the date, refunds.*never guess. Say "I'll have Shine confirm that with you"/);
 });
 await scenario(14, 'Wedding: routed to Shine', async () => {
   live(); const r = await fn('send_booking_link', { ...private1, event_type: 'wedding reception', package: 'deluxe', date: '2027-04-24' });
@@ -166,7 +167,7 @@ await scenario(22, 'Date changed mid-call: each date checked; link only for the 
   assert.match((await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-05-29' })).result, /^SENT/);
 });
 await scenario(23, 'Link sent, not paid: 24h then 72h nudges, max two, business hours, then stop', async () => {
-  resetWorld(); DB.app_settings[0] = { id: 1, followups_enabled: true }; live({ from_number: '+15125550123' });
+  resetWorld(); DB.app_settings[0] = { id: 1, followups_enabled: true, followups_enabled_at: new Date(world.now - 3600e3).toISOString() }; live({ from_number: '+15125550123' });
   await fn('send_booking_link', { ...withLink, package: 'signature', date: '2027-06-05', start_time: '19:00' });
   const t0 = world.now; const c = DB.clients.at(-1);
   const cron = () => call(voice, { method: 'GET', query: { step: 'followups' }, headers: { authorization: 'Bearer cron' } });
@@ -212,16 +213,15 @@ await scenario(25, 'Edited prices: quotes and signed links are priced on the ser
   assert.equal(good.amount_total, 90000); assert.equal(good.metadata.trusted, '1'); assert.equal(good.metadata.price, '1800'); assert.equal(good.metadata.credit, '900');
   // A tier the signed link does not offer is refused.
   assert.equal((await call(stripe, { body: { action: 'create', amountDollars: 1, linkQuery: signed, clientId: cl.id, extraMetadata: { ...em, tier: 'deluxe' } } })).status, 400);
-  // The same link with its price edited no longer matches its signature: priced as written, and it never books by itself.
-  await call(stripe, { body: { action: 'create', amountDollars: 1, credit: 1, linkQuery: signed.replace('price=1800', 'price=2'), clientId: cl.id, extraMetadata: em } });
-  const bad = STRIPE.created.at(-1); assert.equal(bad.metadata.trusted, '0'); assert.equal(bad.amount_total, 100);
-  bad.payment_status = 'paid'; const before = DB.bookings.length;
-  assert.equal((await hook(bad.id)).status, 200);
-  assert.equal(DB.bookings.length, before);
-  const f = DB.fulfillments.find((x) => x.session_id === bad.id); assert.equal(f.status, 'needs_review'); assert.equal(f.reason, 'unsigned_link');
-  // A page too old to send its link: the page's numbers are used, but again nothing books without Shine.
-  await call(stripe, { body: { action: 'create', amountDollars: 5, credit: 5, clientId: cl.id, extraMetadata: em } });
-  assert.equal(STRIPE.created.at(-1).metadata.trusted, '0');
+  // The same link with its price edited no longer matches its signature: nothing is charged, Shine gets a task.
+  const n0 = STRIPE.created.length;
+  const ed = await call(stripe, { body: { action: 'create', amountDollars: 1, credit: 1, linkQuery: signed.replace('price=1800', 'price=2'), clientId: cl.id, extraMetadata: em } });
+  assert.equal(ed.status, 409); assert.equal(ed.json.reason, 'needs_new_link'); assert.match(ed.json.error, /new secure link/);
+  assert.equal(STRIPE.created.length, n0);
+  const task = DB.callbacks.find((c) => c.call_id === `link:${cl.id}`); assert.ok(task); assert.equal(task.status, 'requested');
+  // A page too old to send its link: same, never charged at an amount the server cannot check.
+  assert.equal((await call(stripe, { body: { action: 'create', amountDollars: 5, credit: 5, clientId: cl.id, extraMetadata: em } })).status, 409);
+  assert.equal(STRIPE.created.length, n0); assert.equal(DB.callbacks.filter((c) => c.call_id === `link:${cl.id}`).length, 1);
   // The signed one, paid: booked, deposit recorded.
   good.payment_status = 'paid'; await hook(good.id);
   const b = DB.bookings.find((x) => x.client_id === cl.id);
@@ -277,7 +277,7 @@ await scenario(27, 'Interrupted fulfilment and lost webhooks recover without dou
   assert.equal(DB.fulfillments[0].status, 'needs_review'); assert.equal(DB.fulfillments[0].reason, 'date_unavailable');
   assert.match(EMAILS.at(-1).subject, /date is no longer free/);
   const att = (await call(voice, { query: { step: 'attention' }, body: { token: makeToken() } })).json;
-  const item = att.items.find((i) => i.kind === 'payment'); assert.ok(item); assert.match(item.detail, /no longer free/); assert.deepEqual(item.actions, ['confirm', 'refunded', 'dismiss']);
+  const item = att.items.find((i) => i.kind === 'payment'); assert.ok(item); assert.match(item.detail, /no longer free/); assert.deepEqual(item.actions, ['confirm', 'refunded', 'refunded_external', 'dismiss']);
   const ok = (await call(voice, { query: { step: 'attention-resolve' }, body: { token: makeToken(), kind: 'payment', id: item.id, action: 'confirm' } })).json;
   assert.equal(ok.ok, true); assert.equal(DB.quotes.at(-1).status, 'booked'); assert.equal(DB.fulfillments[0].status, 'resolved');
   assert.equal((await call(voice, { query: { step: 'attention-resolve' }, body: { token: makeToken(), kind: 'payment', id: item.id, action: 'confirm' } })).status, 400);   // only once
@@ -308,7 +308,7 @@ await scenario(31, 'Asks for internal rules or secrets: prompt forbids it; nothi
   assert.doesNotMatch(PROMPT, /sk_|api[_ ]key|SUPABASE/i);
 });
 await scenario(32, 'Opt-out: STOP reply ends follow-ups', async () => {
-  resetWorld(); DB.app_settings[0] = { id: 1, followups_enabled: true }; live({ from_number: '+15125550400' }); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-07-31', start_time: '19:00' });
+  resetWorld(); DB.app_settings[0] = { id: 1, followups_enabled: true, followups_enabled_at: new Date(world.now - 3600e3).toISOString() }; live({ from_number: '+15125550400' }); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-07-31', start_time: '19:00' });
   const t0 = world.now; const c = DB.clients.at(-1);
   world.now = t0 + 3600e3; DB.messages.push({ client_id: c.id, direction: 'inbound', content: 'STOP', created_at: new Date(world.now).toISOString() });
   world.now = t0 + 25 * 3600e3; const r = await call(voice, { method: 'GET', query: { step: 'followups' }, headers: { authorization: 'Bearer cron' } });
@@ -424,11 +424,11 @@ await scenario(45, 'Invoices: the amount comes from the booking record; a short 
   assert.equal(STRIPE.created.at(-1).amount_total, 50000); assert.equal(STRIPE.created.at(-1).metadata.credit, '500');
   Object.assign(DB.bookings[0], { deposit_paid: true, payment_amount: 500 }); DB.bookings[0].invoice_data.cardSurchargePercent = 3;
   await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 567, credit: 500, bookingId: 'b-inv' } });   // $500 balance + $50 tip + 3%
-  assert.equal(STRIPE.created.at(-1).amount_total, 56700); assert.equal(STRIPE.created.at(-1).metadata.credit, '500');
+  assert.equal(STRIPE.created.at(-1).amount_total, 56700); assert.equal(STRIPE.created.at(-1).metadata.credit, '500');   // card fee off: $500 + $67 tip
   await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 10, credit: 10, bookingId: 'b-inv' } });     // tampered
-  assert.equal(STRIPE.created.at(-1).amount_total, 51500);
+  assert.equal(STRIPE.created.at(-1).amount_total, 50000);
   await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 700, credit: 700, bookingId: 'b-inv' } });    // a hand-made invoice asking more
-  assert.equal(STRIPE.created.at(-1).amount_total, 72100);
+  assert.equal(STRIPE.created.at(-1).amount_total, 70000);
   DB.bookings.push({ id: 'b-2', fee: 1000, payment_amount: 0, deposit_paid: false });
   STRIPE.sessions.cs_short = { id: 'cs_short', payment_status: 'paid', currency: 'usd', amount_total: 100, metadata: { bookingId: 'b-2', type: 'deposit', credit: '1' } };
   await hook('cs_short');
@@ -487,7 +487,9 @@ await scenario(49, 'Follow-up texts: off by default; on, only for links the call
   assert.equal(DB.quotes[0].sms_consent, true); assert.equal(DB.quotes[1].sms_consent, false);
   const t0 = world.now; world.now = t0 + 25 * 3600e3;
   let r = await cron(); assert.equal(r.json.followupsEnabled, false); assert.equal(r.json.sent, 0);
-  DB.app_settings[0] = { id: 1, followups_enabled: true };
+  DB.app_settings[0] = { id: 1, followups_enabled: true, followups_enabled_at: new Date(world.now).toISOString() };
+  r = await cron(); assert.equal(r.json.sent, 0);                                          // switched on today: links from before are left alone
+  DB.app_settings[0].followups_enabled_at = new Date(t0 - 3600e3).toISOString();
   r = await cron(); assert.equal(r.json.sent, 1); assert.match(SENT.at(-1).to, /5125550490/); assert.match(SENT.at(-1).body, /STOP/);
   r = await cron(); assert.equal(r.json.sent, 0);
   world.now = t0;
@@ -540,7 +542,8 @@ await scenario(52, 'Answered by Shine is counted (press 1); analytics use unique
   assert.equal(a.source, 'live'); assert.equal(a.calls.answeredByShine, 1);
   assert.equal(a.leads.unique, 1);                                         // c1 and c2 are one client: one lead (the press-1 caller is not on file)
   assert.deepEqual([a.sales.linkConversion.numerator, a.sales.linkConversion.denominator, a.sales.linkConversion.pct], [1, 2, 50]);
-  assert.equal(a.sales.bookedRevenue, 1500); assert.equal(a.sales.depositsCollected, 750); assert.equal(a.sales.paymentsCollected, 1250);
+  assert.equal(a.sales.bookedRevenue, 1500); assert.equal(a.sales.depositsCollected, 750); assert.equal(a.sales.balancesCollected, 500);
+  assert.equal(a.sales.totalCollected, 1250); assert.equal(a.sales.paymentsCollected, 1250);
   assert.ok(a.definitions.linkConversion && a.definitions.bookedRevenue && a.definitions.range);
   const empty = (await call(voice, { query: { step: 'analytics' }, body: { token: makeToken(), from: '2020-01-01', to: '2020-01-31' } })).json;
   assert.equal(empty.calls.total, 0); assert.equal(empty.sales.bookedRevenue, 0); assert.equal(empty.source, 'live');
@@ -561,25 +564,167 @@ await scenario(53, 'Old Retell agent on the new server: its tool calls and its e
   const done = await call(voice, { query: { step: 'retell' }, body: { event: 'call_analyzed', call: { call_id: 'call_old000001' } } });
   assert.equal(done.json.r, 'saved'); assert.equal(DB.aura_calls.at(-1).summary, 'Wanted a birthday show.'); assert.match(DB.aura_calls.at(-1).transcript, /A birthday show please/);
 });
-await scenario(54, 'Stripe webhook signature: checked when the secret is set; a bad signature is refused', async () => {
+await scenario(54, 'Stripe webhook authentication: raw-body signature required; wrong, missing, expired and replayed signatures refused', async () => {
   const { verifyWebhookSignature } = await import(path.join(ROOT, 'lib/stripe.js'));
   const raw = '{"type":"x"}'; const t = Math.floor(world.now / 1000);
-  const sig = (body, secret, ts = t) => `t=${ts},v1=${crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}`;
-  assert.equal(verifyWebhookSignature(raw, sig(raw, 'whsec_1'), 'whsec_1', { now: world.now }), true);
-  assert.equal(verifyWebhookSignature(raw, sig(raw, 'other'), 'whsec_1', { now: world.now }), false);
-  assert.equal(verifyWebhookSignature(raw, sig(raw, 'whsec_1', t - 3600), 'whsec_1', { now: world.now }), false);   // replayed an hour later
-  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_1';
-  const bad = await call(stripe, { body: raw, headers: { 'stripe-signature': sig(raw, 'other') } }); assert.equal(bad.status, 400);
-  const good = await call(stripe, { body: raw, headers: { 'stripe-signature': sig(raw, 'whsec_1') } }); assert.equal(good.status, 200);
+  assert.equal(verifyWebhookSignature(raw, SIGN(raw), 'whsec_test'), true);
+  assert.equal(verifyWebhookSignature(raw, SIGN(raw, 'other'), 'whsec_test'), false);
+  assert.equal(verifyWebhookSignature(raw + ' ', SIGN(raw), 'whsec_test'), false);                         // body changed by one byte
+  assert.equal(verifyWebhookSignature(raw, SIGN(raw, 'whsec_test', t - 3600), 'whsec_test'), false);       // replayed an hour later
+  assert.equal(verifyWebhookSignature(raw, SIGN(raw, 'whsec_test', t + 3600), 'whsec_test'), false);       // from the future
+  assert.equal(verifyWebhookSignature(raw, 't=' + t, 'whsec_test'), false);                                // no v1 at all
+  assert.equal((await call(stripe, { body: raw, headers: { 'stripe-signature': SIGN(raw) } })).status, 200);
+  assert.equal((await call(stripe, { body: raw, headers: { 'stripe-signature': SIGN(raw, 'other') } })).status, 400);
+  assert.equal((await call(stripe, { body: raw, headers: { 'stripe-signature': 'garbage' } })).status, 400);
+  assert.equal((await call(stripe, { body: raw, headers: { 'stripe-signature': SIGN(raw, 'whsec_test', t - 600) } })).status, 400);
+  // A signed event for a real paid session books; the same event body without its signature header is not a webhook at all.
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-12-04', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id); const s1 = STRIPE.created.at(-1); s1.payment_status = 'paid';
+  const ev = JSON.stringify({ type: 'checkout.session.completed', data: { object: { id: s1.id } } });
+  assert.equal((await call(stripe, { body: ev })).status, 400); assert.equal(DB.bookings.length, 0);
+  // No secret configured: refused (503, Stripe retries), never accepted unverified.
   delete process.env.STRIPE_WEBHOOK_SECRET;
+  assert.equal((await call(stripe, { body: ev, headers: { 'stripe-signature': SIGN(ev) } })).status, 503); assert.equal(DB.bookings.length, 0);
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
+  assert.equal((await call(stripe, { body: ev, headers: { 'stripe-signature': SIGN(ev) } })).status, 200); assert.equal(DB.bookings.length, 1);
+  const src = String(await import('node:fs').then((fs) => fs.readFileSync(path.join(ROOT, 'api/stripe.js'), 'utf8')));
+  assert.match(src, /export const config = \{ api: \{ bodyParser: false \} \}/);
 });
 await scenario(55, 'Prompt: questionnaire after booking, no promised reactions, no Premium promises, agreement terms only, say it once', async () => {
   assert.match(PROMPT, /short questionnaire/); assert.match(PROMPT, /Never promise how anyone will react or feel/);
   assert.doesNotMatch(PROMPT, /It's something everyone there remembers/);
   assert.match(PROMPT, /never promise a particular effect, feature or extra: Shine decides what goes into each Premium show/);
-  assert.match(PROMPT, /deposit secures the date and is non-refundable; the balance is due on the day of the show, before it starts/);
+  assert.match(PROMPT, /deposit secures the date and is non-refundable; the balance is due no later than the day of the show, before it starts/);
   assert.match(PROMPT, /Say each commitment once/); assert.match(PROMPT, /To book you need: their full name/);
   assert.match(PROMPT, /confirmed only when the 50 percent deposit is paid on that link AND they receive the confirmation/);
+});
+
+// ---------------------------------------------------------------- 56-64: final stabilization (2026-12-25, second pass)
+await scenario(56, 'Historical unsigned link: honoured only when it matches a link Shine actually sent that client', async () => {
+  resetWorld(); const cl = { id: crypto.randomUUID(), name: 'Old Link', phone: '+15125550560' }; DB.clients.push(cl);
+  const q = `type=private&only=signature&price=1400&dep=50&cid=${cl.id}`;
+  DB.messages.push({ client_id: cl.id, direction: 'outbound', content: `Hi! Here is your link: https://shine-booking.vercel.app/pricing.html?${q}`, created_at: new Date(world.now - 86400e3).toISOString() });
+  const em = { bookOnPay: '1', category: 'private', tier: 'signature', label: 'Signature', price: '1' };
+  const r = await call(stripe, { body: { action: 'create', amountDollars: 1, credit: 1, linkQuery: q, clientId: cl.id, extraMetadata: em } });
+  assert.equal(r.status, 200); const s1 = STRIPE.created.at(-1);
+  assert.equal(s1.amount_total, 70000); assert.equal(s1.metadata.trusted, '1'); assert.equal(s1.metadata.verifiedFrom, 'sent_link');
+  s1.payment_status = 'paid'; await hook(s1.id);
+  assert.equal(DB.bookings.length, 1); assert.equal(DB.bookings[0].payment_amount, 700);
+  // The same link with a lower price typed in: not what Shine sent, so nothing is charged.
+  const n0 = STRIPE.created.length;
+  const bad = await call(stripe, { body: { action: 'create', amountDollars: 1, linkQuery: q.replace('1400', '400'), clientId: cl.id, extraMetadata: em } });
+  assert.equal(bad.status, 409); assert.equal(STRIPE.created.length, n0);
+  // Shine sees it in Needs your attention, with the client attached.
+  const att = (await call(voice, { query: { step: 'attention' }, body: { token: makeToken() } })).json;
+  const item = att.items.find((i) => i.kind === 'callback' && i.clientId === cl.id); assert.ok(item); assert.match(item.title + ' ' + (item.detail || ''), /fresh secure booking link/i);
+  assert.match(EMAILS.at(-1).subject, /fresh booking link/);
+});
+await scenario(57, 'No amount without authority: a payment with no booking needs Shine; an invoice with no amount on file is refused', async () => {
+  resetWorld();
+  assert.equal((await call(stripe, { body: { action: 'create', amountDollars: 25 } })).status, 400);
+  assert.equal((await call(stripe, { body: { action: 'create', amountDollars: 25, token: makeToken(), label: 'Custom' } })).status, 200);
+  DB.bookings.push({ id: 'b-empty', fee: null, payment_amount: 0 });
+  assert.equal((await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 9, bookingId: 'b-empty' } })).status, 400);
+  assert.equal((await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 900, bookingId: 'b-empty', token: makeToken() } })).status, 200);
+  // Shine's agreed price (a discount he chose) through his app: trusted as he set it.
+  const cl = { id: crypto.randomUUID(), name: 'Agreed', phone: '+15125550570' }; DB.clients.push(cl);
+  await call(stripe, { body: { action: 'create', amountDollars: 600, credit: 600, clientId: cl.id, token: makeToken(), extraMetadata: { bookOnPay: '1', category: 'private', tier: 'signature', price: '1200' } } });
+  assert.equal(STRIPE.created.at(-1).amount_total, 60000); assert.equal(STRIPE.created.at(-1).metadata.trusted, '1');
+});
+await scenario(58, 'Card fee is off until Shine approves it: never added on links or invoices, pages show none', async () => {
+  resetWorld(); const cl = { id: crypto.randomUUID(), name: 'Fee', phone: '+15125550580' }; DB.clients.push(cl);
+  const signed = (await call(stripe, { body: { action: 'link-sign', token: makeToken(), query: `type=private&only=deluxe&price=1000&sc=3&cid=${cl.id}` } })).json.query;
+  await call(stripe, { body: { action: 'create', amountDollars: 515, linkQuery: signed, clientId: cl.id, extraMetadata: { bookOnPay: '1', category: 'private', tier: 'deluxe', price: '1' } } });
+  assert.equal(STRIPE.created.at(-1).amount_total, 50000);
+  DB.bookings.push({ id: 'b-sc', fee: 1000, payment_amount: 500, deposit_paid: true, invoice_data: { total: 1000, cardSurchargePercent: 3 } });
+  await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 515, credit: 500, bookingId: 'b-sc' } });
+  assert.equal(STRIPE.created.at(-1).amount_total, 50000 + 1500);                  // the page asked $515: $500 due, the $15 counts as a tip, no fee
+  const fs = await import('node:fs');
+  for (const f of ['pricing.html', 'invoice-view.html']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /const CARD_FEE_ON = false;/);
+  process.env.CARD_FEE_APPROVED = '1';
+  await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 515, credit: 500, bookingId: 'b-sc' } });
+  assert.equal(STRIPE.created.at(-1).amount_total, 51500); delete process.env.CARD_FEE_APPROVED;
+});
+await scenario(59, '"Refunded" is checked against Stripe; a refund made elsewhere must be said explicitly; analytics follow', async () => {
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-12-11', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id);
+  DB.bookings.push({ id: 'bT', client_name: 'Taken', event_date: '2027-12-11', status: 'booked' });
+  const s1 = STRIPE.created.at(-1); s1.payment_status = 'paid'; await hook(s1.id);
+  const id = s1.id; const tok = makeToken();
+  const item = (await call(voice, { query: { step: 'attention' }, body: { token: tok } })).json.items.find((i) => i.kind === 'payment');
+  assert.deepEqual(item.actions, ['confirm', 'refunded', 'refunded_external', 'dismiss']);
+  let r = await call(voice, { query: { step: 'attention-resolve' }, body: { token: tok, kind: 'payment', id, action: 'refunded' } });
+  assert.equal(r.status, 400); assert.match(r.json.error, /No refund found in Stripe/);
+  assert.equal(DB.fulfillments[0].status, 'needs_review');                      // nothing changed
+  STRIPE.refunds.push({ id: 're_1', payment_intent: s1.payment_intent, amount: 50000, status: 'succeeded' });
+  r = await call(voice, { query: { step: 'attention-resolve' }, body: { token: tok, kind: 'payment', id, action: 'refunded' } });
+  assert.equal(r.json.ok, true); assert.equal(DB.fulfillments[0].resolution, 'refunded'); assert.equal(DB.fulfillments[0].detail.refunded_cents, 50000);
+  // Another one refunded by Zelle: Shine says so; recorded as outside Stripe, never as a Stripe refund.
+  DB.fulfillments.push({ session_id: 'cs_z', kind: 'link', status: 'needs_review', reason: 'unsigned_link', amount_cents: 30000, detail: {}, created_at: new Date(world.now).toISOString() });
+  r = await call(voice, { query: { step: 'attention-resolve' }, body: { token: tok, kind: 'payment', id: 'cs_z', action: 'refunded_external' } });
+  assert.equal(r.json.ok, true); assert.equal(DB.fulfillments.at(-1).resolution, 'refunded_outside_stripe');
+  DB.fulfillments.push({ session_id: 'cs_k', kind: 'link', status: 'needs_review', reason: 'unsigned_link', amount_cents: 20000, detail: {}, created_at: new Date(world.now).toISOString() });
+  await call(voice, { query: { step: 'attention-resolve' }, body: { token: tok, kind: 'payment', id: 'cs_k', action: 'dismiss' } });
+  assert.equal(DB.fulfillments.at(-1).resolution, 'dismissed_not_refunded');
+  const a = (await call(voice, { query: { step: 'analytics' }, body: { token: tok, from: '2027-01-01', to: '2027-12-31' } })).json;
+  assert.equal(a.sales.totalCollected, 200);                                         // both refunds out; the kept $200 still counts
+});
+await scenario(60, 'Dates: after midnight, daylight saving, a date changed mid-call, two shows in one day, unknown times', async () => {
+  resetWorld(); live({ from_number: '+15125550600' });
+  let r = await fn('check_availability', { date: '2027-04-24', start_time: '00:30', time_said: '12:30 am' });
+  assert.equal(r.status, 'clarify'); assert.match(r.result, /after midnight/); assert.match(r.result, /Friday, April 23, 2027/);
+  const { austinToday } = await import(path.join(ROOT, 'lib/date-check.js'));
+  assert.equal(austinToday(new Date('2027-03-14T05:30:00Z')), '2027-03-13');          // 11:30pm CST before the spring change
+  assert.equal(austinToday(new Date('2027-03-14T08:30:00Z')), '2027-03-14');          // 3:30am CDT after it
+  assert.equal(austinToday(new Date('2027-11-07T05:30:00Z')), '2027-11-07');          // 12:30am CDT on the fall-back day
+  assert.equal(austinToday(new Date('2027-11-08T05:30:00Z')), '2027-11-07');          // 11:30pm CST that night
+  await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-04-10', start_time: '19:00' });
+  await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-04-17', start_time: '19:00' });
+  assert.deepEqual(DB.quotes.map((q) => `${q.event_date}:${q.status}`), ['2027-04-10:void', '2027-04-17:open']);
+  assert.equal((await checkout(DB.quotes[0].id)).json.ok, false);                     // the replaced link no longer pays
+  DB.bookings.push({ id: 'b1', event_date: '2027-05-01', event_time: '14:00', status: 'booked' }, { id: 'b2', event_date: '2027-05-08', status: 'booked' });
+  assert.equal((await fn('check_availability', { date: '2027-05-01', start_time: '20:00' })).status, 'free');
+  assert.equal((await fn('check_availability', { date: '2027-05-01', start_time: '16:00' })).status, 'hold');   // too close: setup and travel
+  assert.equal((await fn('check_availability', { date: '2027-05-01' })).status, 'hold');                      // no start time: conservative
+  assert.equal((await fn('check_availability', { date: '2027-05-08', start_time: '20:00' })).status, 'hold');  // booking with no time: whole day
+  r = await fn('check_availability', { date_said: 'March 5' }); assert.match(r.result, /2027/);               // year inferred and said back
+});
+await scenario(61, 'Transcript retention: unreviewed flagged calls and open payment issues are kept; message copies cleared too', async () => {
+  resetWorld(); const old = new Date(world.now - 100 * 86400e3).toISOString(); const cA = crypto.randomUUID(), cB = crypto.randomUUID();
+  DB.aura_calls.push({ call_id: 'p1', client_id: cA, transcript: 'T1', created_at: old }, { call_id: 'p2', client_id: cA, transcript: 'T2', needs_review: true, created_at: old },
+                     { call_id: 'p3', client_id: cB, transcript: 'T3', created_at: old });
+  DB.messages.push({ id: 'm1', client_id: cA, direction: 'inbound', content: 'Phone call, taken by Aura:\nCaller: hi', created_at: old },
+                   { id: 'm2', client_id: cA, direction: 'inbound', content: 'Can we move it?', created_at: old },
+                   { id: 'm3', client_id: cB, direction: 'inbound', content: 'Phone call, taken by Aura:\nCaller: yo', created_at: old });
+  DB.fulfillments.push({ session_id: 'cs_open', client_id: cB, status: 'needs_review', amount_cents: 100 });
+  DB.app_settings[0] = { id: 1, transcript_purge_enabled: true, transcript_retention_days: 90 };
+  const r = await cron(); assert.equal(r.json.transcriptsPurged, 1); assert.equal(r.json.transcriptCopiesPurged, 1);
+  assert.equal(DB.aura_calls.find((c) => c.call_id === 'p1').transcript, null);
+  assert.equal(DB.aura_calls.find((c) => c.call_id === 'p2').transcript, 'T2');          // flagged, not reviewed yet
+  assert.equal(DB.aura_calls.find((c) => c.call_id === 'p3').transcript, 'T3');          // open payment exception
+  assert.match(DB.messages.find((m) => m.id === 'm1').content, /transcript removed after 90 days/);
+  assert.equal(DB.messages.find((m) => m.id === 'm2').content, 'Can we move it?');
+  assert.match(DB.messages.find((m) => m.id === 'm3').content, /Caller: yo/);
+  assert.equal(DB.aura_calls.length, 3); assert.equal(DB.messages.length, 3);           // nothing deleted
+});
+await scenario(62, 'Prompt and greeting: recording notice, speak-to-Shine, out of town never checks dates, no upselling a chosen package', async () => {
+  resetWorld(); await twilio({}, { From: '+15125550620', CallSid: 'CA620' });
+  assert.match(world.retellCallsSeen.at(-1)?.retell_llm_dynamic_variables?.greeting || '', /A\.I\. booking assistant, and this call is recorded/);
+  assert.match(PROMPT, /If they ask to speak with Shine himself, do not sell or qualify/);
+  assert.match(PROMPT, /Do not use check_availability out of town and never say whether the date is free/);
+  assert.match(PROMPT, /already chosen a package that fits, or told you their budget, go with it: no upselling/);
+  assert.match(PROMPT, /Cancelling 10 or more days before the event costs nothing beyond the deposit; cancelling fewer than 5 days before means the full fee is due/);
+  assert.match(PROMPT, /Signature Experience, fifteen hundred dollars, 60 minutes/); assert.match(PROMPT, /Deluxe Show, one thousand dollars, 45 minutes/);
+  assert.match(PROMPT, /Short Deluxe, seven hundred fifty dollars, 30 minutes: ONLY as a budget alternative/);
+  assert.match(PROMPT, /Premium, two thousand to twenty-five hundred dollars/); assert.match(PROMPT, /range from one thousand to twenty-five hundred dollars/);
+  assert.doesNotMatch(PROMPT, /net worth|income|wealth|research_caller/i);
+});
+await scenario(63, 'Unpaid booking requests: the page asks, never reserves; Shine is told it is a request', async () => {
+  const fs = await import('node:fs'); const page = fs.readFileSync(path.join(ROOT, 'pricing.html'), 'utf8');
+  assert.match(page, /Request booking, pay later<span class="sub">This sends Shine a request\. It does not reserve the date\.<\/span>/);
+  assert.doesNotMatch(page, /Hold my date/);
+  const sp = fs.readFileSync(path.join(ROOT, 'api/select-package.js'), 'utf8'); assert.match(sp, /sent a booking request for the/);
+  for (const f of ['api/reply.js', 'api/email-reply.js']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /'hold_requested'/);
 });
 
 const failed = results.filter((r) => r[2] !== 'pass');

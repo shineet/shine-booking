@@ -1,11 +1,55 @@
 // One function handles BOTH jobs (to stay within Vercel's 12-function limit):
 //   1. POST {action:'create', ...}      -> make a Checkout link (dashboard button / email senders)
 //   2. POST from Stripe (webhook)        -> a payment completed; mark the booking paid + notify Shine
-// The webhook is detected by the `stripe-signature` header Stripe always sends. We verify
-// authenticity by re-fetching the session from Stripe (see lib/stripe.js), so no webhook
-// signing secret is required — you only ever set STRIPE_SECRET_KEY.
+// The webhook is detected by the `stripe-signature` header. Since 2026-12-25 it is REQUIRED to carry a valid
+// signature over the exact raw body (STRIPE_WEBHOOK_SECRET); the body parser is off so the raw bytes reach us.
+// The session is then still re-read from Stripe and checked for status, amount, currency and booking.
 
 import { createCheckoutSession, retrieveSession, verifyWebhookSignature } from '../lib/stripe.js';
+import { alertShine } from '../lib/payments.js';
+import { cardFeeApproved } from '../lib/link-offer.js';
+
+// The raw body is needed for the Stripe signature, so Vercel must not parse it. Every action parses JSON itself.
+export const config = { api: { bodyParser: false } };
+
+async function readRaw(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'string') return req.body;
+    if (Buffer.isBuffer(req.body)) return req.body.toString('utf8');
+    return JSON.stringify(req.body);                 // tests and older runtimes hand over parsed JSON
+  }
+  const chunks = [];
+  for await (const c of req) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// An older pricing link has no signature. It is honoured only when Shine's own records show he sent that exact
+// offer to this client (the link logged in the client's messages). Anything else waits for a fresh secure link.
+async function historicalOfferVerified(clientId, sel, offer) {
+  if (!clientId || !offer) return false;
+  const rows = await sbSoft(`messages?client_id=eq.${encodeURIComponent(clientId)}&direction=eq.outbound&content=ilike.*pricing.html%3F*&select=content&order=created_at.desc&limit=40`);
+  for (const m of rows || []) {
+    for (const hit of String(m.content || '').matchAll(/pricing\.html\?([^\s"'<>)]+)/g)) {
+      const o = offerPrice(hit[1].replace(/&amp;/g, '&'), sel);
+      if (o && o.price === offer.price && o.amount === offer.amount) return true;
+    }
+  }
+  return false;
+}
+
+async function askForFreshLink(clientId, why) {
+  try {
+    const key = `link:${clientId || 'unknown'}`;
+    const row = { call_id: key, kind: 'callback', client_id: clientId || null, status: 'requested',
+      topic: `Send a fresh secure booking link: ${why}`.slice(0, 200), requested_window: 'today' };
+    const H = { ...sbHeaders(), 'Content-Type': 'application/json', Prefer: 'return=minimal' };
+    let r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/callbacks`, { method: 'POST', headers: H, body: JSON.stringify(row) });
+    if (r.status === 409) r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/callbacks?call_id=eq.${encodeURIComponent(key)}&kind=eq.callback`, { method: 'PATCH', headers: H,
+      body: JSON.stringify({ status: 'requested', topic: row.topic, updated_at: new Date().toISOString() }) });
+    if (!r.ok) console.error('fresh-link task', r.status);
+    await alertShine('Client needs a fresh booking link', `A client tried to pay from a pricing link that could not be verified (${why}). Nothing was charged. Send them a new link from the app.`);
+  } catch (e) { console.error('fresh-link task', e.message); }
+}
 import { applyChargeRefunds } from '../lib/refunds.js';
 import { getQuote, publicView, startCheckout, createQuote, sbq } from '../lib/quotes.js';
 import { tokenValid } from '../lib/dashboard-token.js';
@@ -44,16 +88,17 @@ export default async function handler(req, res) {
   // ── Webhook path (Stripe posts here) ──────────────────────────────────────
   // Trust comes from re-reading the session from Stripe with our secret key (lib/payments.js). The Stripe-Signature
   // check is an extra layer, used when STRIPE_WEBHOOK_SECRET is set and the raw body reached us.
+  const raw = await readRaw(req);
   if (req.headers['stripe-signature']) {
-    let event = req.body;
-    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : null;
-    if (process.env.STRIPE_WEBHOOK_SECRET) {
-      if (raw && !verifyWebhookSignature(raw, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET)) {
-        console.error('stripe webhook: bad signature'); res.status(400).json({ error: 'bad signature' }); return;
-      }
-      if (!raw) console.log('stripe webhook: signature not checked (body arrived parsed); session re-read from Stripe instead');
+    const secret = process.env.STRIPE_WEBHOOK_SECRET;
+    // No secret configured: refuse rather than accept unverified events. Stripe retries for three days, so nothing is
+    // lost once the secret is added; quote payments are also found by the hourly recovery run.
+    if (!secret) { console.error('stripe webhook: STRIPE_WEBHOOK_SECRET is not set; event refused (Stripe will retry)'); res.status(503).json({ error: 'webhook secret not configured' }); return; }
+    if (!verifyWebhookSignature(raw, req.headers['stripe-signature'], secret)) {
+      console.error('stripe webhook: bad signature'); res.status(400).json({ error: 'bad signature' }); return;
     }
-    if (typeof event === 'string' || Buffer.isBuffer(event)) { try { event = JSON.parse(String(event)); } catch (e) { event = {}; } }
+    let event = {};
+    try { event = JSON.parse(raw); } catch (e) { res.status(400).json({ error: 'bad body' }); return; }
     try {
       // A refund made in the Stripe dashboard: take it off the booking (lib/refunds.js).
       if (event && event.type === 'charge.refunded' && event.data && event.data.object && event.data.object.id) {
@@ -92,8 +137,8 @@ export default async function handler(req, res) {
 
   // ── Create-link path (our dashboard / email senders) ──────────────────────
   try {
-    let body = req.body;
-    if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = {}; } }
+    let body = {};
+    try { body = raw ? JSON.parse(raw) : {}; } catch (e) { body = {}; }
     body = body || {};
 
     // Send an already-generated payment link to the client by email or SMS (branded + logged).
@@ -198,23 +243,37 @@ export default async function handler(req, res) {
     let amountDollars = Number(body.amountDollars);
     let credit = Number(body.credit) > 0 ? Number(body.credit) : null;
     const em = (body.extraMetadata && typeof body.extraMetadata === 'object') ? { ...body.extraMetadata } : {};
+    // Shine's own signed-in app (dashboard token): he set the price, so it is trusted as sent.
+    const byShine = tokenValid(body.token);
+    const FRESH = 'This booking link needs an update before it can take a payment. Shine will text you a new secure link shortly. Nothing has been charged.';
     if (em.bookOnPay === '1') {
       const lq = String(body.linkQuery || '').replace(/^\?/, '');
+      const sel = { category: em.category, tier: em.tier, strollingMinutes: em.dur };
       const signed = !!lq && verifyQuery(lq);
-      const offer = lq ? offerPrice(lq, { category: em.category, tier: em.tier, strollingMinutes: em.dur }) : null;
-      // Shine's own signed-in app making a deposit link (dashboard token): he set the price, so it is trusted as sent.
-      const byShine = tokenValid(body.token);
-      if (signed && !offer && !byShine) { res.status(400).json({ error: 'This booking link is not valid any more. Please text Shine for a new one.' }); return; }
-      if (offer && !byShine) { amountDollars = offer.amount; credit = offer.baseDep; em.price = String(offer.price); }
-      em.trusted = signed || byShine ? '1' : '0';
+      const offer = lq ? offerPrice(lq, sel) : null;
+      if (!byShine) {
+        if (signed && !offer) { res.status(400).json({ error: 'This booking link is not valid any more. Please text Shine for a new one.' }); return; }
+        // Unsigned (older) link: honoured only when Shine's records show he sent this exact offer to this client.
+        const verified = signed || await historicalOfferVerified(body.clientId, sel, offer);
+        if (!verified) {
+          await askForFreshLink(body.clientId, offer ? `${em.label || em.tier || 'package'} at $${offer.price} could not be matched to a link you sent` : 'the link had no readable price');
+          res.status(409).json({ ok: false, reason: 'needs_new_link', error: FRESH }); return;
+        }
+        amountDollars = offer.amount; credit = offer.baseDep; em.price = String(offer.price);
+        if (!signed) em.verifiedFrom = 'sent_link';
+      }
+      em.trusted = '1';
       em.expected = String(Math.round(amountDollars * 100));
+    } else if (!body.bookingId && !byShine) {
+      // A payment with no booking and no agreed offer would let anyone pick the amount.
+      res.status(400).json({ error: 'This payment needs a booking. Please text Shine for a payment link.' }); return;
     } else if (body.bookingId) {
       try {
         const b = (await sbq(`bookings?id=eq.${encodeURIComponent(String(body.bookingId))}&select=fee,payment_amount,deposit_paid,paid_in_full,invoice_data&limit=1`))[0];
         const total = b ? (Number(b.invoice_data && b.invoice_data.total) || Number(b.fee) || 0) : 0;
         if (b && total) {
           const dep = Number(b.invoice_data && b.invoice_data.depositPercent) || 50;
-          const sc = Math.max(0, Math.min(10, Number(b.invoice_data && b.invoice_data.cardSurchargePercent) || 0));
+          const sc = cardFeeApproved() ? Math.max(0, Math.min(10, Number(b.invoice_data && b.invoice_data.cardSurchargePercent) || 0)) : 0;
           const due = body.type === 'deposit' && !b.deposit_paid ? Math.round(total * dep / 100)
             : (b.invoice_data && b.invoice_data.isFinalBalance) ? total : Math.max(0, total - (Number(b.payment_amount) || 0));
           const claimedDue = credit || 0;
@@ -223,8 +282,8 @@ export default async function handler(req, res) {
           const plain = useDue + tip;
           const serverAmount = sc ? Math.round(plain + plain * sc / 100) : plain;
           if (useDue > 0) { amountDollars = serverAmount; credit = useDue; }
-        }
-      } catch (e) { console.error('invoice amount check', e.message); }
+        } else if (!byShine) { res.status(400).json({ error: 'This invoice has no amount on file yet. Please text Shine.' }); return; }
+      } catch (e) { console.error('invoice amount check', e.message); res.status(503).json({ error: 'Could not check the invoice right now. Please try again in a minute.' }); return; }
     }
     if (credit && amountDollars && credit > amountDollars) credit = amountDollars;
     if (!amountDollars || amountDollars <= 0) { res.status(400).json({ error: 'A positive amount is required.' }); return; }

@@ -318,8 +318,8 @@ async function registerRetell(from, known, mode = 'available') {
   const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
   // Aura 2.0 greeting (Shine 2026-12-25): transparent that she is an A.I., premium and welcoming.
   const greeting = first
-    ? `Hi ${first}, welcome back to Shine the Mentalist! It's Aura, Shine's A.I. booking assistant. How can I help you today?`
-    : `Hi, thanks for calling Shine the Mentalist! I'm Aura, Shine's A.I. booking assistant. I'd love to help you plan something special. Who am I speaking with?`;
+    ? `Hi ${first}, welcome back to Shine the Mentalist! It's Aura, Shine's A.I. booking assistant, and this call is recorded so Shine has your details. How can I help you today?`
+    : `Hi, thanks for calling Shine the Mentalist! I'm Aura, Shine's A.I. booking assistant, and this call is recorded so Shine has your details. Who am I speaking with?`;
   const knownText = known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '';
   try {
     const c = await retell('POST', '/v2/register-phone-call', {
@@ -451,6 +451,9 @@ async function sendBookingLink(call, a) {
     console.error('voice quote', e.message);
     return { result: 'Not sent: the booking system had a problem. Tell them Shine will text the link shortly.' };
   }
+  // The caller changed the date or package during this call: the earlier link from THIS call stops working, so they
+  // never hold two live links. Only open ones; a checkout in progress is left alone.
+  await sbq(`quotes?call_id=eq.${encodeURIComponent(call.call_id)}&status=eq.open&id=neq.${quote.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'void', updated_at: new Date().toISOString() }) }).catch(() => {});
   const link = `https://shine-booking.vercel.app/pricing.html?qt=${quote.id}`;
   const first = name.split(/\s+/)[0];
   const text = `Hi${first ? ` ${first}` : ''}, this is Aura, Shine the Mentalist's assistant. Here is the ${pkg.name} (${pkg.minutes} minutes) we talked about for ${humanDay(date)}, ${money(pkg.price)}: ${link}\nA ${money(quote.deposit)} deposit (50%) reserves your date once it goes through. Questions? Just reply here.`;
@@ -946,19 +949,40 @@ export async function runFollowups(now = new Date(), deps = {}) {
   const out = { recovered, swept: await sweepQuotes(now).catch((e) => ({ error: e.message })), sent: 0, skipped: 0, reminders: 0 };
   // Switches (app_settings, set in the ShineBooking app). Both default OFF: follow-up texts and transcript deletion
   // start only when Shine turns them on.
-  const cfg = (await sbq('app_settings?id=eq.1&select=followups_enabled,transcript_retention_days,transcript_purge_enabled').catch(() => []))[0] || {};
+  const cfg = (await sbq('app_settings?id=eq.1&select=followups_enabled,followups_enabled_at,transcript_retention_days,transcript_purge_enabled').catch(() => [])
+    .then((r) => r.length ? r : sbq('app_settings?id=eq.1&select=followups_enabled,transcript_retention_days,transcript_purge_enabled').catch(() => [])))[0] || {};
   out.followupsEnabled = cfg.followups_enabled === true;
   if (cfg.transcript_purge_enabled === true) {
     const days = Math.max(30, Number(cfg.transcript_retention_days) || 90);
     const cut = encodeURIComponent(new Date(now - days * 86400e3).toISOString());
     // Only the transcript text goes; the call record (outcome, score, links, booking) stays.
-    const purged = await sbq(`aura_calls?created_at=lt.${cut}&transcript=not.is.null`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ transcript: null, transcript_purged_at: now.toISOString() }) }).catch(() => []);
-    out.transcriptsPurged = purged.length;
+    // Kept back: a flagged call Shine has not reviewed yet, and calls of clients with an open payment exception.
+    const openPay = (await sbq('fulfillments?status=in.(needs_review,failed)&client_id=not.is.null&select=client_id').catch(() => [])).map((r) => r.client_id);
+    const held = new Set(openPay);
+    const stamp = { transcript: null, transcript_purged_at: now.toISOString() };
+    const due = (await sbq(`aura_calls?created_at=lt.${cut}&transcript=not.is.null&or=(needs_review.is.false,needs_review.is.null,reviewed_at.not.is.null)&select=call_id,client_id&limit=500`).catch(() => []))
+      .filter((r) => !held.has(r.client_id)).map((r) => r.call_id);
+    out.transcriptsPurged = 0;
+    for (let i = 0; i < due.length; i += 100) {
+      const ids = due.slice(i, i + 100).map((x) => `"${String(x).replace(/"/g, '')}"`).join(',');
+      out.transcriptsPurged += (await sbq(`aura_calls?call_id=in.(${ids})`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(stamp) }).catch(() => [])).length;
+    }
+    // The same transcript is also copied into the lead's message history ("Phone call, taken by ..."): clear those copies
+    // too, keeping a one-line record that a call happened. Nothing else in messages is touched.
+    const copyIds = (await sbq(`messages?created_at=lt.${cut}&content=like.${encodeURIComponent('Phone call, taken by*')}&select=id,client_id&limit=500`).catch(() => []))
+      .filter((r) => !held.has(r.client_id)).map((r) => r.id);
+    out.transcriptCopiesPurged = 0;
+    for (let i = 0; i < copyIds.length; i += 100) {
+      out.transcriptCopiesPurged += (await sbq(`messages?id=in.(${copyIds.slice(i, i + 100).join(',')})`, { method: 'PATCH', headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ content: `Phone call (transcript removed after ${days} days under your retention setting).` }) }).catch(() => [])).length;
+    }
   }
   if (!inBusinessHours(now)) { out.note = 'outside business hours'; return out; }
   const since = new Date(now.getTime() - 8 * 86400e3).toISOString();
   // Only links the caller agreed to receive by text (sms_consent), and only when Shine has switched follow-ups on.
-  const quotes = !out.followupsEnabled ? [] : await sbq(`quotes?status=in.(open,checkout)&created_by=eq.aura&sms_consent=eq.true&created_at=gt.${encodeURIComponent(since)}&select=id,client_id,package,event_date,created_at,expires_at&order=created_at.asc&limit=200`).catch(() => []);
+  const activeFrom = cfg.followups_enabled_at ? new Date(Math.max(new Date(cfg.followups_enabled_at).getTime(), new Date(since).getTime())).toISOString() : (out.followupsEnabled ? now.toISOString() : since);
+  out.followupsFrom = activeFrom;
+  const quotes = !out.followupsEnabled ? [] : await sbq(`quotes?status=in.(open,checkout)&created_by=eq.aura&sms_consent=eq.true&created_at=gt.${encodeURIComponent(activeFrom)}&select=id,client_id,package,event_date,created_at,expires_at&order=created_at.asc&limit=200`).catch(() => []);
   for (const q of quotes) {
     const ageH = (now - new Date(q.created_at)) / 3600e3;
     const stepIdx = FOLLOWUP.linkSteps.filter((h) => ageH >= h).length - 1;
@@ -1002,6 +1026,7 @@ export async function runFollowups(now = new Date(), deps = {}) {
 // One date range for everything: rows CREATED in [from, to] (Austin dates). Conversions are cohorts: of the links sent
 // in the range, how many are booked now. Leads are unique clients, not calls. Money is split three ways: booked revenue
 // (package prices of those bookings), deposits collected and all payments collected (Stripe, by payment date).
+const isDeposit = (p) => p.kind === 'quote' || p.kind === 'link' || p.detail?.type === 'deposit';
 export async function analytics({ from, to }, deps = {}) {
   const q = deps.sbq || sbq;
   const day = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? d : null;
@@ -1039,7 +1064,7 @@ export async function analytics({ from, to }, deps = {}) {
   const bookedLeads = new Set(booked.map((x) => x.client_id).filter(Boolean));
   const lostMap = {};
   for (const l of lost) { const k = `${l.lost_reason}|${l.lost_reason_source || 'inferred'}`; lostMap[k] = (lostMap[k] || 0) + 1; }
-  const money = pays.filter((p) => p.resolution !== 'refunded' && p.resolution !== 'dismiss');
+  const money = pays.filter((p) => p.resolution !== 'refunded' && p.resolution !== 'refunded_outside_stripe');   // refunded money is not collected; dismissed (kept) money still is
   return {
     source: 'live',
     range: { from: start, to: end },
@@ -1052,7 +1077,9 @@ export async function analytics({ from, to }, deps = {}) {
       leadConversion: conv(bookedLeads.size, leadIds.size, 'Unique callers in this range who booked through a link'),
       bookedRevenue: sum(booked, 'price'), avgBookingValue: booked.length ? Math.round(sum(booked, 'price') / booked.length) : 0,
       pipelineValue: sum(quotes.filter((x) => ['open', 'checkout'].includes(x.status)), 'price'),
-      depositsCollected: Math.round(money.filter((p) => p.kind === 'quote' || p.kind === 'link' || p.detail?.type === 'deposit').reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
+      depositsCollected: Math.round(money.filter(isDeposit).reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
+      balancesCollected: Math.round(money.filter((p) => !isDeposit(p)).reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
+      totalCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
       paymentsCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100) },
     packages: Object.fromEntries(['deluxe', 'deluxe30', 'signature', 'premium'].map((k) => [k, booked.filter((x) => x.package === k).length])),
     followups: { enabled: (cfg[0] || {}).followups_enabled === true, sent: fups.filter((f) => f.status === 'sent' && f.quote_id).length, conversions: booked.filter((x) => quotedFups.has(x.id)).length },
@@ -1067,7 +1094,9 @@ export async function analytics({ from, to }, deps = {}) {
       leadConversion: 'Of the unique callers in this range, how many booked through a link.',
       bookedRevenue: 'Package prices of the bookings made from those links (the full fee, not just the deposit).',
       depositsCollected: 'Deposits paid through Stripe in this range.',
-      paymentsCollected: 'Every Stripe payment in this range: deposits, balances and invoices, excluding refunded ones you marked.',
+      balancesCollected: 'Balance and full payments received through Stripe in this range, deposits not included.',
+      totalCollected: 'All money received through Stripe in this range (deposits plus balances), excluding payments you marked refunded.',
+      paymentsCollected: 'Same as total collected (kept for older app builds).',
       answeredByShine: 'Calls you took yourself by pressing 1.',
     },
   };

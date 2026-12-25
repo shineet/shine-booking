@@ -240,7 +240,7 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         from: 'Shine Booking Assistant <shine@texasmentalist.com>',
         to: 'shinethementalist@gmail.com',
-        subject: readyToBook ? `🎯 ${notifyName} is ready to book!` : (requestHold || wantsToBookUnpaid) ? `${notifyName} asks you to hold the date for the ${label} (not paid yet)` : wantsToBookUnpaid ? `${notifyName} wants to book the ${label} (deposit not paid yet)` : `${notifyName} selected the ${label} package`,
+        subject: readyToBook ? `🎯 ${notifyName} is ready to book!` : (requestHold || wantsToBookUnpaid) ? `${notifyName} sent a booking request for the ${label} (not paid yet)` : wantsToBookUnpaid ? `${notifyName} wants to book the ${label} (deposit not paid yet)` : `${notifyName} selected the ${label} package`,
         text: readyToBook
           ? `Great news!\n\n${notifyName} selected:\n${category === 'corporate' ? 'Corporate' : 'Private'} — ${label}\nPrice: $${price}${formatLine}\n\nContact: ${notifyContact}\n\nThey confirmed they're ready to book.${questionnaireNote}`
           : `${notifyName} selected:\n${category === 'corporate' ? 'Corporate' : 'Private'} — ${label}\nPrice: $${price}${formatLine}\n\nContact: ${notifyContact}\n\nThey chose "I need more time" — not ready to confirm yet. No questionnaire was sent.`

@@ -735,6 +735,7 @@
     // params below are built from the server's answer, never from the address bar.
     let QUOTE_ID = null;
     let QUOTE_QS = null;
+    const CARD_FEE_ON = false;
     function getParams() {
         const p = new URLSearchParams(QUOTE_QS || window.location.search);
         return {
@@ -744,7 +745,7 @@
             priceOverride: parseInt(p.get('price')) || null,
             dur: parseInt(p.get('dur')) || null,
             depPct: parseInt(p.get('dep')) || 50,   // advance is mandatory (2026-12-25): 50% unless the link says otherwise
-            sc: parseInt(p.get('sc')) || 0,
+            sc: CARD_FEE_ON ? (parseInt(p.get('sc')) || 0) : 0,   // card fee off until Shine approves it (2026-12-25)
             clientId: p.get('cid') || '',
             d1: parseInt(p.get('d1')) || null,
             d2: parseInt(p.get('d2')) || null,
@@ -1177,7 +1178,7 @@
             document.getElementById('book-shine-btn').innerHTML =
                 `Pay Deposit &amp; Book<span class="sub">Pay $${total.toLocaleString()} now${feeNote} to lock in your date</span>`;
             document.getElementById('need-time-btn').innerHTML =
-                `Hold my date, pay later<span class="sub">Shine will confirm, or send a deposit link. Not reserved until then.</span>`;
+                `Request booking, pay later<span class="sub">This sends Shine a request. It does not reserve the date.</span>`;
             // Surcharge mode: offer the fee-free alternatives.
             document.getElementById('pay-alternatives').style.display = sc ? 'block' : 'none';
             document.getElementById('venmo-alt-link').href = 'https://venmo.com/Shine-Thankappan?txn=pay&amount=' + depAmt + '&note=' + encodeURIComponent('Deposit — ' + pickedLabel);
