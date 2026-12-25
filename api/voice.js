@@ -446,12 +446,17 @@ async function requestPremium(call, a) {
   const note = `PREMIUM wanted (Las Vegas / TV style, $2,000 to $2,500). Aura promised a booking form: set the price and send the Premium link.${honor ? ` Guest of honor: ${honor}.` : ''}${wants ? ` Wants: ${wants}.` : ''} Date check: ${avail.status}.`;
   const st = { f: { name, event_type: type, event_date: date, guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), city: String(a.city || '').slice(0, 60), notes: note },
     sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
-  const client = await saveLead(st, from).catch((e) => (console.error('voice premium lead', e.message), null));
-  if (client && (/\[research [^\]]+\] Research \(during the call\): corporate/.test(String(client.notes || '')) || /\bcorporate\b/i.test(String(client.event_type || '')))) {
-    return { result: 'Not taken: this looks like a corporate event. No price: tell them Shine will call them back.' };
-  }
   premiumAsked.add(call.call_id);
-  pushShine('Premium lead: send the booking form', `${name || prettyNumber(from)}: ${type}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Set $2,000 to $2,500 and send the Premium link.`, client?.id || null);
+  const job = (async () => {
+    const client = await saveLead(st, from).catch((e) => (console.error('voice premium lead', e.message), null));
+    if (client && (/\[research [^\]]+\] Research \(during the call\): corporate/.test(String(client.notes || '')) || /\bcorporate\b/i.test(String(client.event_type || '')))) {
+      pushShine('Aura: check this Premium request', `${name || prettyNumber(from)} asked for Premium but the lead looks corporate. Call them back.`, client.id);
+      return;
+    }
+    await pushShine('Premium lead: send the booking form', `${name || prettyNumber(from)}: ${type}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Set $2,000 to $2,500 and send the Premium link.`, client?.id || null);
+  })().catch((e) => console.error('voice premium job', e.message));
+  const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
   console.log('voice fn request_premium', date, avail.status);
   if (avail.status === 'free' || avail.status === 'unknown') return { result: 'NOTED: Shine has been told right away. Tell them, in your own voice, that YOU will send them the Premium booking form shortly (say "I will send you the booking form", never "Shine will send it"), with the final price in the two thousand to twenty-five hundred range, and that a fifty percent deposit holds the date.' };
   return { result: `NOTED, but the date is ${avail.status}: Shine must confirm the date first. Tell them Shine will confirm the date and then send the booking form.` };
