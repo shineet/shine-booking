@@ -730,8 +730,13 @@
     let capturedContact = '';
     let directBook = false;
 
+    // Aura 2.0 (2026-12-25): a link of the form ?qt=<quote id> is a server-held quote. The page shows what the
+    // server says the quote is, and paying goes through quote-checkout, which prices it on the server. The display
+    // params below are built from the server's answer, never from the address bar.
+    let QUOTE_ID = null;
+    let QUOTE_QS = null;
     function getParams() {
-        const p = new URLSearchParams(window.location.search);
+        const p = new URLSearchParams(QUOTE_QS || window.location.search);
         return {
             type: p.get('type') || 'both',
             format: p.get('format') || 'stage',
@@ -1073,6 +1078,7 @@
     // decision-page flow), duplicated rather than shared because its error handler assumes
     // decision-page-only DOM (#book-shine-btn etc) that doesn't exist in single-card mode.
     function payDepositAndBookDirect(btn) {
+        if (QUOTE_ID) { payQuote(btn); return; }
         const params = getParams();
         const isStrolling = pickedTier === 'strolling-only' || pickedTier === 'strolling-finale';
         const baseDep = Math.round(pickedPrice * params.depPct / 100);
@@ -1319,7 +1325,51 @@
             closeConfirmModal();
     });
 
-    render();
+    function payQuote(btn) {
+        fetch('/api/stripe', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'quote-checkout', q: QUOTE_ID, name: capturedName || '', contact: capturedContact || '' })
+        })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            if (d && d.ok && d.url) { window.location.href = d.url; return; }
+            var why = {
+                date_unavailable: 'Sorry, that date is no longer available. Please text Shine at (737) 271-5308 and he will help you find another.',
+                expired: 'This booking link has expired. Please text Shine at (737) 271-5308 for a fresh one.',
+                already_paid: 'This booking is already paid. Thank you! Check your messages for the next steps.',
+                not_found: 'This booking link is not valid. Please text Shine at (737) 271-5308.'
+            }[d && d.reason] || 'Could not open checkout. Please try again, or text Shine at (737) 271-5308.';
+            alert(why);
+            if (btn) { btn.disabled = false; btn.textContent = 'Confirm & reserve your date'; }
+        })
+        .catch(function () {
+            alert('Could not open checkout. Please try again, or text Shine at (737) 271-5308.');
+            if (btn) { btn.disabled = false; btn.textContent = 'Confirm & reserve your date'; }
+        });
+    }
+
+    (function start() {
+        var qt = new URLSearchParams(window.location.search).get('qt');
+        if (!qt) { render(); return; }
+        fetch('/api/stripe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'quote-view', q: qt }) })
+        .then(function (r) { return r.json(); })
+        .then(function (v) {
+            if (!v || !v.ok || ['expired', 'void', 'failed'].indexOf(v.status) !== -1) {
+                document.body.innerHTML = '<div style="max-width:520px;margin:80px auto;padding:24px;font-family:Georgia,serif;color:#eee;text-align:center">'
+                  + '<h2>This booking link has expired</h2><p>Please text Shine at <a style="color:#d4af37" href="sms:+17372715308">(737) 271-5308</a> and he will send you a fresh one.</p></div>';
+                return;
+            }
+            if (v.status === 'paid' || v.status === 'booked') {
+                document.body.innerHTML = '<div style="max-width:520px;margin:80px auto;padding:24px;font-family:Georgia,serif;color:#eee;text-align:center">'
+                  + '<h2>You are all set!</h2><p>Your deposit is in. Check your messages for the next steps.</p></div>';
+                return;
+            }
+            QUOTE_ID = qt;
+            QUOTE_QS = '?' + new URLSearchParams({ type: 'private', only: v.page, dur: String(v.minutes || ''), price: String(v.price), dep: String(v.depositPct) }).toString();
+            render();
+        })
+        .catch(function () { render(); });
+    })();
     </script>
 </body>
 </html>

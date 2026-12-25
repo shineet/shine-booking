@@ -1,0 +1,121 @@
+-- Aura 2.0 (2026-12-25). Additive only: new tables and new nullable columns. Nothing is dropped or renamed,
+-- and every existing row and workflow keeps working. Safe to run twice (IF NOT EXISTS everywhere).
+-- Run in the Supabase SQL editor for project MyCRM, BEFORE deploying the aura-2 code.
+
+-- 1. Quotes: the only thing a booking link points at. Price and deposit live here, never in the URL.
+create table if not exists quotes (
+  id            uuid primary key default gen_random_uuid(),   -- opaque, unguessable, goes in the link as ?q=
+  client_id     uuid references clients(id) on delete set null,
+  package       text not null,                                -- deluxe | deluxe30 | signature | premium
+  price         integer not null check (price > 0),
+  deposit       integer not null check (deposit > 0),
+  minutes       integer,
+  event_type    text,
+  event_date    date,
+  start_time    text,                                         -- "19:00" when known
+  city          text,
+  guest_of_honor text,
+  status        text not null default 'open',                 -- open | checkout | paid | booked | expired | void | failed
+  created_by    text not null default 'aura',                 -- aura | shine
+  call_id       text,
+  expires_at    timestamptz not null,
+  hold_until    timestamptz,                                  -- set while a checkout is open; blocks the date for others
+  stripe_session_id text unique,                              -- unique: one checkout session can only ever pay one quote
+  stripe_session_url text,                                    -- reused if the same person clicks pay twice during the hold
+  booking_id    uuid,
+  policy_version text,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists quotes_event_date_idx on quotes (event_date) where status in ('open', 'checkout', 'paid', 'booked');
+create index if not exists quotes_client_idx on quotes (client_id);
+
+-- Only one live checkout hold per date at a time: two customers can never both be paying for the same day.
+-- (Time-aware sharing of a date is handled in code; the database guard is deliberately the conservative one.)
+create unique index if not exists quotes_one_hold_per_date
+  on quotes (event_date) where status = 'checkout';
+
+-- 2. Follow-ups: texts sent by the hourly cron in api/voice.js?step=followups, and Shine's reminders.
+-- A row is written BEFORE the text goes out, so a retried run hits the unique key and sends nothing twice.
+create table if not exists followups (
+  id          uuid primary key default gen_random_uuid(),
+  client_id   uuid references clients(id) on delete cascade,
+  quote_id    uuid references quotes(id) on delete cascade,
+  kind        text not null,                                  -- link24 | link72 | remind-<status>-<date>
+  status      text not null default 'sending',                -- sending | sent | failed
+  content     text,
+  sent_at     timestamptz,
+  created_at  timestamptz not null default now()
+);
+create unique index if not exists followups_once_per_quote  on followups (quote_id, kind)  where quote_id is not null;
+create unique index if not exists followups_once_per_client on followups (client_id, kind) where quote_id is null;
+
+-- 3. Callback requests. No time is ever stored as confirmed unless a configured window was really reserved.
+create table if not exists callbacks (
+  id               uuid primary key default gen_random_uuid(),
+  client_id        uuid references clients(id) on delete cascade,
+  call_id          text,
+  requested_window text,                                      -- what the caller said, e.g. "tomorrow afternoon"
+  topic            text,
+  phone            text,
+  slot_start       timestamptz,                               -- only when a configured window was reserved
+  status           text not null default 'requested',         -- requested | scheduled | done | cancelled
+  created_at       timestamptz not null default now()
+);
+create unique index if not exists callbacks_one_per_slot on callbacks (slot_start) where status = 'scheduled';
+
+-- 4. One row per call Aura handled: analytics and the quality review (advice only; never changes the prompt).
+create table if not exists aura_calls (
+  call_id        text primary key,                            -- Retell call id
+  client_id      uuid references clients(id) on delete set null,
+  from_number    text,
+  handled_by     text,                                        -- aura | fallback
+  mode           text,                                        -- available | busy | dnd
+  outcome        text,                                        -- link_sent | premium | corporate | callback | undecided | declined | info | silent
+  lead_status    text,
+  package_quoted text,
+  premium        boolean default false,
+  corporate      boolean default false,
+  callback       boolean default false,
+  link_sent      boolean default false,
+  duration_sec   integer,
+  latency_ms     integer,
+  tool_failures  integer default 0,
+  disconnection  text,
+  flags          text[],                                      -- deterministic checks (lib/call-quality.js)
+  quality        jsonb,                                       -- the model review: scores, evidence, recommendations
+  quality_score  integer,
+  needs_review   boolean default false,
+  policy_version text,
+  started_at     timestamptz,
+  created_at     timestamptz not null default now()
+);
+create index if not exists aura_calls_created_idx on aura_calls (created_at);
+
+-- 5. Structured lead fields on clients (all nullable; free-text notes stay as they are).
+alter table clients add column if not exists lead_status         text;   -- see lib/lead-status.js
+alter table clients add column if not exists recommended_package text;
+alter table clients add column if not exists quoted_package      text;
+alter table clients add column if not exists quoted_price        integer;
+alter table clients add column if not exists interest            text;   -- high | medium | low
+alter table clients add column if not exists event_time          text;
+alter table clients add column if not exists objections          text[];
+alter table clients add column if not exists last_contact_at     timestamptz;
+alter table clients add column if not exists next_action         text;
+alter table clients add column if not exists next_action_at      timestamptz;
+alter table clients add column if not exists owner               text;   -- aura | shine
+alter table clients add column if not exists outcome             text;
+alter table clients add column if not exists lost_reason         text;
+alter table clients add column if not exists lost_reason_source  text;   -- observed | inferred
+alter table clients add column if not exists followup_optout     boolean default false;
+
+-- 6. Call handling settings on the existing settings row.
+alter table app_settings add column if not exists line_mode          text default 'available';
+alter table app_settings add column if not exists line_ring_seconds  integer default 15;
+alter table app_settings add column if not exists line_schedule      jsonb;   -- optional: [{days:[1..7], from:"21:00", to:"08:00", mode:"dnd"}]
+
+-- 7. Stripe idempotency for the legacy (non-quote) payment path.
+create table if not exists stripe_events_seen (
+  session_id  text primary key,
+  seen_at     timestamptz not null default now()
+);

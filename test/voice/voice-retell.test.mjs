@@ -135,29 +135,38 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
 {
   getCall = { call_id: 'call_link1234567', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' }, from_number: '+15125550199' };
   const sent = [];
+  const quotesMade = [];
   const realFetch2 = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     url = String(url);
     if (url.includes('family_note')) return new Response(JSON.stringify([{ content: 'Jan 20 Magic show' }]), { status: 200 });
     if (url.includes('/rest/v1/bookings?')) return new Response('[]', { status: 200 });
     if (url.includes('api.twilio.com')) { sent.push(decodeURIComponent(String(init.body).replace(/\+/g, " "))); return new Response('{}', { status: 201 }); }
+    if (url.includes('/rest/v1/quotes?') && (init.method || 'GET') === 'GET') return new Response('[]', { status: 200 });
+    if (url.endsWith('/rest/v1/quotes') && init.method === 'POST') { const b = JSON.parse(init.body); quotesMade.push(b); return new Response(JSON.stringify([{ ...b, id: `0000000${quotesMade.length}-aaaa-4aaa-8aaa-aaaaaaaaaaaa` }]), { status: 201 }); }
     return realFetch2(url, init);
   };
   const link = async (args) => JSON.parse((await run({ step: 'fn' }, { name: 'send_booking_link', call: { call_id: 'call_link1234567' }, args }, { twilio: false })).body).result;
-  let out = await link({ package: 'signature', date: '2027-03-06', name: 'Jenny Lee', event_type: 'bachelorette party', guest_of_honor: 'Amy', paid_by: 'person' });
+  let out = await link({ package: 'signature', date: '2027-03-06', name: 'Jenny Lee', event_type: 'bachelorette party', guest_of_honor: 'Amy', paid_by: 'person', city: 'Austin' });
   assert.match(out, /^SENT/);
-  assert.match(sent[0], /only=signature&dur=60&price=1500&dep=50&cid=cl1/);
+  assert.match(sent[0], /pricing\.html\?qt=00000001-aaaa/);                 // only an opaque quote id in the link
+  assert.doesNotMatch(sent[0], /price=|dep=|only=/);                        // no price in the URL any more
+  assert.equal(quotesMade[0].price, 1500); assert.equal(quotesMade[0].deposit, 750); assert.equal(quotesMade[0].package, 'signature');
   assert.match(sent[0], /To=\+15125550199/);
   assert.match(sent[0], /Hi Jenny, this is Aura/);
-  out = await link({ package: 'deluxe', date: '2027-01-20', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
-  assert.match(out, /date is hold/);                                    // a gig that day: no link
-  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'wedding' , paid_by: 'person' });
-  assert.match(out, /only for birthday/);
+  out = await link({ package: 'deluxe', date: '2027-01-20', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Austin' });
+  assert.match(out, /date is not confirmed/);                                    // a gig that day: no link
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'wedding' , paid_by: 'person', city: 'Austin' });
+  assert.match(out, /only for private birthday/);
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Dallas' });
+  assert.match(out, /outside the Austin area/);
   out = await link({ package: 'cheap', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
-  assert.match(out, /Unknown package/);
-  out = await link({ package: 'deluxe30', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
-  assert.match(sent[1], /only=deluxe&dur=30&price=750/);
-  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
+  assert.match(out, /only deluxe, deluxe30 or signature/);
+  out = await link({ package: 'premium', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Austin' });
+  assert.match(out, /only deluxe, deluxe30 or signature/);                 // Premium never gets a fixed-price link
+  out = await link({ package: 'deluxe30', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Round Rock' });
+  assert.equal(quotesMade[1].price, 750); assert.equal(quotesMade[1].minutes, 30);
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Austin' });
   assert.match(out, /Already sent twice/);
   linksSent_reset: {
     getCall.call_id = 'call_link2222222';
@@ -167,29 +176,38 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
   out = JSON.parse((await run({ step: 'fn' }, { name: 'send_booking_link', call: { call_id: 'call_link2222222' }, args: { package: 'deluxe', date: '2027-03-06', name: 'Bob', event_type: 'birthday party', paid_by: 'person', company: 'Dell' } }, { twilio: false })).body).result;
   assert.match(out, /corporate/);
   globalThis.fetch = realFetch2;
-  console.log('ok 8 booking link: sent / hold / wrong type / bad package / 30-min / max two');
+  console.log('ok 8 booking link: quote id only / hold / wrong type / outside area / premium refused / 30-min / max two');
 }
 
-// 9. research_caller: answers at once, then injects the finding into the live call and notes the lead
+// 9. event research: runs with the date check only when a company or venue was named; no personal profiling
 {
   getCall = { call_id: 'call_res12345678', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' }, from_number: '+15125550111' };
-  const seen = { inject: null, patch: null };
+  const seen = { inject: null, patch: null, asked: null, searches: 0 };
   const realFetch3 = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     url = String(url);
-    if (url.includes('api.anthropic.com')) return new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"kind":"private","affordability":"HIGH","lead_with":"signature","facts":"Owns a dental practice in Westlake.","cautions":""}' }] }), { status: 200 });
+    if (url.includes('api.anthropic.com')) { seen.searches++; seen.asked = JSON.parse(init.body); return new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"corporate":true,"venue_type":"hotel ballroom","venue_area":"Austin","company_note":"A software company.","confidence":"high"}' }] }), { status: 200 }); }
     if (url.includes('update-live-call')) { seen.inject = JSON.parse(init.body); return new Response('{}', { status: 200 }); }
     if (url.includes('/rest/v1/clients?id=eq.') && init.method === 'PATCH') { seen.patch = JSON.parse(init.body); }
+    if (url.includes('family_note')) return new Response(JSON.stringify([{ content: '' }]), { status: 200 });
     return realFetch3(url, init);
   };
-  const out = JSON.parse((await run({ step: 'fn' }, { name: 'research_caller', call: { call_id: 'call_res12345678' }, args: { name: 'Frank Diaz', event_type: 'birthday party', city: 'Westlake' } }, { twilio: false })).body).result;
-  assert.match(out, /^Started/);
-  assert.match(seen.inject.call_control.additional_context, /lead with Signature/i);
-  assert.match(seen.inject.call_control.additional_context, /NEVER mention it/);
+  const fn = (args, id) => run({ step: 'fn' }, { name: 'check_availability', call: { call_id: id }, args }, { twilio: false });
+  await fn({ date: '2027-03-07', name: 'Frank Diaz', event_type: 'birthday party', city: 'Westlake' }, 'call_res12345678');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(seen.searches, 0);                                           // a name and a city alone: no search at all
+  getCall.call_id = 'call_res22222222';
+  await fn({ date: '2027-03-07', name: 'Frank Diaz', event_type: 'birthday party', company: 'Acme Software', venue: 'Fairmont' }, 'call_res22222222');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(seen.searches, 1);
+  assert.doesNotMatch(seen.asked.messages[0].content, /Frank|Diaz/);       // the person is never searched
+  assert.match(seen.asked.system, /never judge anyone's wealth/i);
+  assert.match(seen.inject.call_control.additional_context, /handle it as corporate/);
+  assert.doesNotMatch(seen.inject.call_control.additional_context, /affordab|wealth|income|Signature/i);
   assert.equal(seen.inject.call_control.trigger_response, false);
-  assert.match(seen.patch.notes, /\[research [^\]]+\] Research \(during the call\): private, affordability HIGH/);
+  assert.match(seen.patch.notes, /Event context \(web, high confidence\): corporate yes; venue hotel ballroom/);
   globalThis.fetch = realFetch3;
-  console.log('ok 9 research: started, injected into the call, noted on the lead');
+  console.log('ok 9 event research: only company/venue, no person, no affordability, injected quietly');
 }
 
 // 10. request_premium: no price sent, Shine pushed, private only

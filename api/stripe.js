@@ -7,6 +7,38 @@
 
 import { createCheckoutSession, retrieveSession } from '../lib/stripe.js';
 import { applyChargeRefunds } from '../lib/refunds.js';
+import { getQuote, publicView, startCheckout, onQuotePaid, createQuote, sbq } from '../lib/quotes.js';
+import { tokenValid } from '../lib/dashboard-token.js';
+
+// Soft Supabase GET for the availability check (rows, or null when unreadable).
+async function sbSoft(path) {
+  try { return await sbq(path); } catch (e) { console.error('stripe sb', e.message); return null; }
+}
+async function alertShine(title, body) {
+  try { const { notify } = await import('../lib/apns.js'); await notify({ title, body }); } catch (e) { console.error('alert push', e.message); }
+  try {
+    await fetch('https://api.resend.com/emails', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.RESEND_KEY}` },
+      body: JSON.stringify({ from: 'Shine Booking Assistant <shine@texasmentalist.com>', to: 'shinethementalist@gmail.com', subject: `Action needed: ${title}`, text: body }) });
+  } catch (e) { console.error('alert email', e.message); }
+}
+// The booking for a paid quote: the same select-package path the pricing page uses, fed ONLY from the quote row.
+async function bookFromQuote(q, session) {
+  const md = session.metadata || {};
+  const r = await fetch(`${APP_BASE}/api/select-package`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: q.client_id, name: md.name || undefined, contact: md.contact || undefined, category: 'private',
+      tier: q.package === 'deluxe30' ? 'deluxe' : q.package, label: q.package === 'signature' ? 'Signature' : q.package === 'deluxe30' ? 'Deluxe (30 min)' : 'Deluxe',
+      price: q.price, format: 'stage', readyToBook: true }),
+  });
+  if (!r.ok) throw new Error(`select-package ${r.status}`);
+  const rows = await sbq(`clients?id=eq.${q.client_id}&select=booking_id&limit=1`);
+  const bookingId = rows[0] && rows[0].booking_id;
+  if (!bookingId) throw new Error('no booking id after select-package');
+  await sbq(`bookings?id=eq.${bookingId}`, { method: 'PATCH', body: JSON.stringify({ deposit_paid: true, payment_amount: q.deposit, stripe_session_id: session.id,
+    start_time: q.start_time || undefined, event_date: q.event_date || undefined }) });
+  if (q.client_id) await sbq(`clients?id=eq.${q.client_id}`, { method: 'PATCH', body: JSON.stringify({ lead_status: 'booking_confirmed', outcome: 'booked', next_action: null }) }).catch(() => {});
+  return { bookingId };
+}
 
 const APP_BASE = 'https://shine-booking.vercel.app';
 
@@ -49,6 +81,27 @@ export default async function handler(req, res) {
         let session = null;
         try { session = await retrieveSession(event.data.object.id); }
         catch (e) { console.error('Session re-fetch failed:', e.message); }
+
+        // Aura 2.0 quote: booked from the stored quote only, exactly once.
+        if (session && session.payment_status === 'paid' && session.metadata && session.metadata.quoteId) {
+          const r = await onQuotePaid(session, { book: bookFromQuote, alert: alertShine, sb: sbSoft });
+          console.log('stripe quote paid', session.metadata.quoteId, r);
+          if (r === 'booked') {
+            try { const { notify } = await import('../lib/apns.js'); await notify({ title: 'Deposit paid: booked', body: `$${(session.amount_total || 0) / 100} deposit received. The booking is confirmed.` }); } catch (e) {}
+          }
+          res.status(200).json({ received: true, quote: r });
+          return;
+        }
+
+        // Legacy path: a retried webhook must not run select-package (and its emails) twice.
+        if (session && session.payment_status === 'paid') {
+          try {
+            await sbq('stripe_events_seen', { method: 'POST', body: JSON.stringify({ session_id: session.id }) });
+          } catch (e) {
+            if (e.status === 409 || /duplicate|23505/.test(e.body || '')) { console.log('stripe duplicate webhook', session.id); res.status(200).json({ received: true, duplicate: true }); return; }
+            console.error('stripe idempotency table', e.message);   // table missing before the migration: carry on as before
+          }
+        }
 
         if (session && session.payment_status === 'paid') {
           const md        = session.metadata || {};
@@ -213,7 +266,46 @@ export default async function handler(req, res) {
       return;
     }
 
+    // Aura 2.0: the booking page reads a quote (safe fields only) and starts its checkout. No price comes from the browser.
+    if (body.action === 'quote-view') {
+      const q = await getQuote(body.q);
+      res.status(200).json(publicView(q));
+      return;
+    }
+    if (body.action === 'quote-checkout') {
+      const r = await startCheckout(body.q, { name: body.name || '', contact: body.contact || '',
+        successUrl: `${APP_BASE}/payment-success.html`, cancelUrl: `${APP_BASE}/pricing.html?qt=${encodeURIComponent(String(body.q || ''))}` },
+        { createCheckoutSession, sb: sbSoft });
+      res.status(r.ok ? 200 : 409).json(r);
+      return;
+    }
+    // Shine's app/dashboard can make a quote too (any agreed price), signed in with the dashboard token.
+    if (body.action === 'quote-create') {
+      if (!tokenValid(body.token)) { res.status(401).json({ error: 'Not signed in.' }); return; }
+      try {
+        const q = await createQuote({ clientId: body.clientId, pkgKey: body.package, eventType: body.eventType, eventDate: body.eventDate,
+          startTime: body.startTime, city: body.city, honor: body.honor, createdBy: 'shine' });
+        res.status(200).json({ ok: true, id: q.id, url: `${APP_BASE}/pricing.html?qt=${q.id}` });
+      } catch (e) { res.status(400).json({ error: e.message }); }
+      return;
+    }
+
     if (body.action !== 'create') { res.status(400).json({ error: 'Unknown action' }); return; }
+
+    // Legacy create (Shine's own agreed-price links, invoices). The amount still comes from the page, so bound it:
+    // a booking-on-payment checkout must be internally consistent and at least the configured floor. Aura's links
+    // never use this path (quotes above). See docs: Shine's app should move to quote-create.
+    if (body.extraMetadata && body.extraMetadata.bookOnPay === '1') {
+      const price = Number(body.extraMetadata.price), credit = Number(body.credit), amt = Number(body.amountDollars);
+      const floor = Number(process.env.LEGACY_LINK_FLOOR || 300);
+      const bad = !(price >= floor) || !(credit >= price * 0.25) || !(credit <= price) || !(amt >= credit) || !(amt <= credit * 1.1 + 1);
+      if (bad) {
+        console.error('stripe legacy create refused', JSON.stringify({ price, credit, amt }));
+        await alertShine('A booking checkout was refused', `Someone tried to pay a deposit of $${amt} on a $${price} package (minimum $${floor}). It was blocked. If this was a real client, send them a fresh link from the app.`);
+        res.status(400).json({ error: 'This booking link is not valid any more. Please text Shine for a new one.' });
+        return;
+      }
+    }
 
     const amountDollars = Number(body.amountDollars);
     if (!amountDollars || amountDollars <= 0) { res.status(400).json({ error: 'A positive amount is required.' }); return; }
