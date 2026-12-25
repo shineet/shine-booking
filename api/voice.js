@@ -403,7 +403,7 @@ async function requestPremium(call, a) {
   const from = call.from_number || '';
   if (!/birthday|bachelorette|bachelor/.test(type)) return { result: 'Not taken: Premium by phone is only for birthday, bachelorette and bachelor parties. Tell them Shine will call them back.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will call them back.' };
-  if (premiumAsked.has(call.call_id)) return { result: 'Already noted. Tell them the booking form is on its way.' };
+  if (premiumAsked.has(call.call_id)) return { result: 'Already noted. Tell them Shine will send the booking form shortly.' };
   const avail = date ? await checkDate(sb, date) : { status: 'unknown' };
   const name = String(a.name || '').trim().slice(0, 60);
   const honor = String(a.guest_of_honor || '').trim().slice(0, 60);
@@ -418,7 +418,7 @@ async function requestPremium(call, a) {
   premiumAsked.add(call.call_id);
   pushShine('Premium lead: send the booking form', `${name || prettyNumber(from)}: ${type}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Set $2,000 to $2,500 and send the Premium link.`, client?.id || null);
   console.log('voice fn request_premium', date, avail.status);
-  if (avail.status === 'free' || avail.status === 'unknown') return { result: 'NOTED: Shine has been told right away. Tell them you will send the booking form for Premium shortly, with the final price in the two thousand to twenty-five hundred range once Shine has the details, and that a fifty percent deposit holds the date.' };
+  if (avail.status === 'free' || avail.status === 'unknown') return { result: 'NOTED: Shine has been told right away. Tell them Shine will send them the Premium booking form himself shortly, with the final price in the two thousand to twenty-five hundred range, and that a fifty percent deposit holds the date.' };
   return { result: `NOTED, but the date is ${avail.status}: Shine must confirm the date first. Tell them Shine will confirm the date and then send the booking form.` };
 }
 
