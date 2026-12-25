@@ -192,6 +192,23 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
   console.log('ok 9 research: started, injected into the call, noted on the lead');
 }
 
+// 10. request_premium: no price sent, Shine pushed, private only
+{
+  getCall = { call_id: 'call_prem1234567', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' }, from_number: '+15125550122' };
+  let texted = false;
+  const realFetch4 = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => { if (String(url).includes('api.twilio.com')) texted = true; return realFetch4(url, init); };
+  let out = JSON.parse((await run({ step: 'fn' }, { name: 'request_premium', call: { call_id: 'call_prem1234567' }, args: { name: 'Ann Lee', event_type: 'birthday party', date: '2027-03-06', paid_by: 'person' } }, { twilio: false })).body).result;
+  assert.match(out, /^NOTED/); assert.match(out, /booking form/); assert.equal(texted, false);
+  out = JSON.parse((await run({ step: 'fn' }, { name: 'request_premium', call: { call_id: 'call_prem1234567' }, args: { name: 'Ann Lee', event_type: 'birthday party', paid_by: 'person' } }, { twilio: false })).body).result;
+  assert.match(out, /Already noted/);
+  getCall.call_id = 'call_prem7654321';
+  out = JSON.parse((await run({ step: 'fn' }, { name: 'request_premium', call: { call_id: 'call_prem7654321' }, args: { name: 'Bo', event_type: 'office party', paid_by: 'company' } }, { twilio: false })).body).result;
+  assert.match(out, /^Not taken/);
+  globalThis.fetch = realFetch4;
+  console.log('ok 10 premium: noted without a price, once per call, private only');
+}
+
 // 7. Retell not configured: straight to Claude
 delete process.env.RETELL_API_KEY;
 console.log('all passed');

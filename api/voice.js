@@ -302,6 +302,7 @@ async function retellFn(body) {
   const c = await retell('GET', `/v2/get-call/${encodeURIComponent(id)}`, null, 4000).catch(() => null);
   if (!c || c.agent_id !== RETELL_AGENT || !['ongoing', 'registered'].includes(c.call_status)) return { result: 'Not available right now. Take their details; Shine will confirm the date.' };
   if (body?.name === 'send_booking_link') return sendBookingLink(c, body.args || {});
+  if (body?.name === 'request_premium') return requestPremium(c, body.args || {});
   if (body?.name === 'research_caller') {
     const job = researchJob(c, body.args || {}).catch((e) => console.error('voice research job', e.message));
     const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
@@ -392,6 +393,35 @@ async function sendBookingLink(call, a) {
   console.log('voice fn send_booking_link', pkg.only, pkg.price, date);
   return { result: `SENT: the link for the ${pkg.label} at $${pkg.price} is on its way to their phone. Tell them, and that the 50% deposit locks in the date.` };
 }
+// Premium (the Las Vegas / TV style show, $2,000 to $2,500): Aura never sends a price for it. She tells the caller a
+// booking form is coming; Shine gets the details at once, sets the price in the range and sends the Premium link
+// from the app (Agreed price). Same private-party checks as the booking link.
+const premiumAsked = new Set();
+async function requestPremium(call, a) {
+  const type = String(a.event_type || '').toLowerCase();
+  const date = String(a.date || '').trim();
+  const from = call.from_number || '';
+  if (!/birthday|bachelorette|bachelor/.test(type)) return { result: 'Not taken: Premium by phone is only for birthday, bachelorette and bachelor parties. Tell them Shine will call them back.' };
+  if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will call them back.' };
+  if (premiumAsked.has(call.call_id)) return { result: 'Already noted. Tell them the booking form is on its way.' };
+  const avail = date ? await checkDate(sb, date) : { status: 'unknown' };
+  const name = String(a.name || '').trim().slice(0, 60);
+  const honor = String(a.guest_of_honor || '').trim().slice(0, 60);
+  const wants = String(a.wants || '').trim().slice(0, 300);
+  const note = `PREMIUM wanted (Las Vegas / TV style, $2,000 to $2,500). Aura promised a booking form: set the price and send the Premium link.${honor ? ` Guest of honor: ${honor}.` : ''}${wants ? ` Wants: ${wants}.` : ''} Date check: ${avail.status}.`;
+  const st = { f: { name, event_type: type, event_date: date, guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), city: String(a.city || '').slice(0, 60), notes: note },
+    sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
+  const client = await saveLead(st, from).catch((e) => (console.error('voice premium lead', e.message), null));
+  if (client && (/\[research [^\]]+\] Research \(during the call\): corporate/.test(String(client.notes || '')) || /\bcorporate\b/i.test(String(client.event_type || '')))) {
+    return { result: 'Not taken: this looks like a corporate event. No price: tell them Shine will call them back.' };
+  }
+  premiumAsked.add(call.call_id);
+  pushShine('Premium lead: send the booking form', `${name || prettyNumber(from)}: ${type}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Set $2,000 to $2,500 and send the Premium link.`, client?.id || null);
+  console.log('voice fn request_premium', date, avail.status);
+  if (avail.status === 'free' || avail.status === 'unknown') return { result: 'NOTED: Shine has been told right away. Tell them you will send the booking form for Premium shortly, with the final price in the two thousand to twenty-five hundred range once Shine has the details, and that a fifty percent deposit holds the date.' };
+  return { result: `NOTED, but the date is ${avail.status}: Shine must confirm the date first. Tell them Shine will confirm the date and then send the booking form.` };
+}
+
 function humanDay(iso) {
   const d = new Date(`${iso}T12:00:00Z`);
   return isNaN(d) ? iso : d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
