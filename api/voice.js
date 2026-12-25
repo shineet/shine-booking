@@ -7,6 +7,9 @@ import { PACKAGES as POLICY_PACKAGES, POLICY_VERSION, eventEligible, inServiceAr
 import { fromOutcome, canMove } from '../lib/lead-status.js';
 import { checkCall, reviewCall, REVIEW_FLAGS } from '../lib/call-quality.js';
 import { tokenValid } from '../lib/dashboard-token.js';
+import { checkEventDate, clarifyResult } from '../lib/date-check.js';
+import { recoverPayments, paymentsNeedingShine, resolvePayment } from '../lib/payments.js';
+import { retrieveSession } from '../lib/stripe.js';
 
 // The in-call research runs after the function has answered Retell (waitUntil) and needs up to ~45 s.
 export const config = { maxDuration: 60 };
@@ -359,10 +362,12 @@ async function retellFn(body) {
     const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else job.then(() => {});
   }
-  const date = String(body?.args?.date || '').trim();
+  const gate = dateGate(body?.args || {});
+  if (!gate.ok) { console.log('voice fn check_availability clarify', gate.problems.map((x) => x.code).join(',')); return { result: clarifyResult(gate), status: 'clarify' }; }
+  const date = gate.date;
   // A real person takes a moment to look at a calendar: never answer in the same breath as "let me check" (Shine 2026-12-24).
   const t0 = Date.now();
-  const startTime = String(body?.args?.start_time || '').trim();
+  const startTime = gate.startTime || '';
   const r = await checkDate(sb, date, { startTime, minutes: 60 });
   const wait = 2600 - (Date.now() - t0);
   if (wait > 0 && !process.env.VOICE_TEST) await new Promise((ok) => setTimeout(ok, wait));
@@ -373,7 +378,7 @@ async function retellFn(body) {
     unknown: 'UNKNOWN: the calendar could not be checked. Do not say whether the date is free; Shine will confirm.',
   }[r.status] || 'UNKNOWN';
   console.log('voice fn check_availability', date, startTime || '-', r.status);
-  return { result: say, status: r.status };
+  return { result: `${say} The date is ${gate.spoken}: say it back with the weekday so they can correct you.`, status: r.status, date, spoken: gate.spoken };
 }
 
 // Research while the call goes on: the result is pushed into the live call as background for Aura (Retell
@@ -410,11 +415,13 @@ async function sendBookingLink(call, a) {
   const key = String(a.package || '');
   const pkg = POLICY_PACKAGES[key];
   const type = String(a.event_type || '').toLowerCase();
-  const date = String(a.date || '').trim();
-  const startTime = String(a.start_time || '').trim();
   const city = String(a.city || '').trim();
   const from = call.from_number || '';
   if (!pkg || !pkg.auto) return { result: 'Not sent: only deluxe, deluxe30 or signature can be booked by link. Premium goes through request_premium.' };
+  const gate = dateGate(a);
+  if (!gate.ok) return { result: `Not sent. ${clarifyResult(gate)}` };
+  const date = gate.date;
+  const startTime = gate.startTime || '';
   if (!eventEligible(type)) return { result: 'Not sent: online booking is only for private birthday, bachelorette and bachelor parties. Tell them Shine will call them back to plan it with them.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not sent: a company is involved, so this is a corporate event. No price or booking: tell them Shine will call them back.' };
   if (outOfTown(city)) return { result: travelPackageAllowed(key)
@@ -437,7 +444,9 @@ async function sendBookingLink(call, a) {
   }
   let quote;
   try {
-    quote = await createQuote({ clientId: client.id, pkgKey: key, eventType: type, eventDate: date, startTime, city, honor, callId: call.call_id });
+    // sms_consent: the caller said yes to this text (the tool is only used after "Shall I text you the booking link?").
+    // The agent live today does not send `permission`; its links get no automatic follow-ups.
+    quote = await createQuote({ clientId: client.id, pkgKey: key, eventType: type, eventDate: date, startTime, city, honor, callId: call.call_id, smsConsent: String(a.permission || '') === 'yes' });
   } catch (e) {
     console.error('voice quote', e.message);
     return { result: 'Not sent: the booking system had a problem. Tell them Shine will text the link shortly.' };
@@ -451,9 +460,10 @@ async function sendBookingLink(call, a) {
   await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text }]) });
   await setLead(client.id, { lead_status: 'quote_sent', quoted_package: key, quoted_price: pkg.price, event_time: startTime || null, owner: 'aura',
     next_action: 'Booking link sent; Aura follows up at 24h and 72h if unpaid', next_action_at: new Date(Date.now() + FOLLOWUP.linkSteps[0] * 3600e3).toISOString(), last_contact_at: new Date().toISOString() });
+  await setLeadClass(client.id, 'private');
   pushShine('Aura sent a booking link', `${name || prettyNumber(from)}: ${pkg.name} ${money(pkg.price)} for ${humanDay(date)}. Booked once the deposit is paid.`, client.id);
   console.log('voice fn send_booking_link', key, pkg.price, date, quote.id.slice(0, 8));
-  return { result: `SENT: the link for the ${pkg.name} at ${money(pkg.price)} is on its way to their phone. Tell them it has been sent, and that their date is reserved once the 50% deposit of ${money(quote.deposit)} goes through. Do not say the date is booked.` };
+  return { result: `SENT: the link for the ${pkg.name} at ${money(pkg.price)} for ${gate.spoken} is on its way to their phone. Tell them it has been sent, and that the date is booked only once the 50% deposit of ${money(quote.deposit)} goes through and they get the confirmation. Do not say it is booked now.` };
 }
 
 // Structured lead fields (Aura 2.0 columns). Never downgrades a confirmed booking; silent before the migration.
@@ -469,8 +479,48 @@ async function setLead(clientId, fields) {
   } catch (e) { console.error('voice lead fields', e.message); }
 }
 
+// Lead class (2026-12-25 stabilization): what KIND of lead this is, kept apart from lead_status, so a later callback or
+// "not ready" never hides that it is a corporate or Premium opportunity. Only ever moves up.
+const CLASS_RANK = { private: 1, travel: 2, premium: 3, corporate: 4 };
+async function setLeadClass(clientId, cls) {
+  if (!clientId || !CLASS_RANK[cls]) return;
+  try {
+    const cur = (await sbq(`clients?id=eq.${clientId}&select=lead_class&limit=1`))[0]?.lead_class || null;
+    if ((CLASS_RANK[cur] || 0) >= CLASS_RANK[cls]) return;
+    await sbq(`clients?id=eq.${clientId}`, { method: 'PATCH', body: JSON.stringify({ lead_class: cls }) });
+  } catch (e) { console.error('voice lead class', e.message); }
+}
+
+// Things Shine must act on (callbacks, Premium, out of town, corporate) are rows in `callbacks`, one per call and kind.
+// A repeated tool call in the same conversation updates that row instead of making a second one or a second alert.
+// Returns 'new' | 'updated' | 'nolog' (table missing: behave as before, alert once per warm instance).
+const requestSeen = new Set();
+async function upsertRequest(call, kind, fields) {
+  const row = { call_id: call.call_id, kind, status: 'requested', ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== '')) };
+  try {
+    await sbq('callbacks', { method: 'POST', body: JSON.stringify(row) });
+    return 'new';
+  } catch (e) {
+    if (e.status === 409 || /duplicate key|23505/.test(e.body || '')) {
+      const { call_id, kind: k, status, ...rest } = row;
+      if (Object.keys(rest).length) await sbq(`callbacks?call_id=eq.${encodeURIComponent(call.call_id)}&kind=eq.${kind}`, { method: 'PATCH', body: JSON.stringify({ ...rest, updated_at: new Date().toISOString() }) }).catch(() => {});
+      return 'updated';
+    }
+    console.error('voice request row', e.message);
+    const key = `${call.call_id}|${kind}`;
+    if (requestSeen.has(key)) return 'updated';
+    requestSeen.add(key);
+    return 'nolog';
+  }
+}
+
+// The date gate every date-using tool runs first (lib/date-check.js). The caller's own words (weekday_said, date_said,
+// time_said) are optional, so the agent that is live today, which does not send them, still gets the basic checks.
+function dateGate(a) {
+  return checkEventDate({ date: String(a.date || '').trim(), weekday_said: a.weekday_said, date_said: a.date_said, start_time: String(a.start_time || '').trim(), time_said: a.time_said }, new Date());
+}
+
 // Out of town (Shine 2026-12-25): Signature taken as a request; Shine adds travel and expenses, confirms and sends the link.
-const travelAsked = new Set();
 async function requestTravelBooking(call, a) {
   const key = String(a.package || '');
   const pkg = POLICY_PACKAGES[key];
@@ -483,8 +533,7 @@ async function requestTravelBooking(call, a) {
   if (!pkg || !travelPackageAllowed(key) || !pkg.auto) return { result: 'Not taken: outside Austin only the Signature Experience can be requested here; Premium goes through request_premium.' };
   if (!eventEligible(type)) return { result: 'Not taken: only private birthday, bachelorette and bachelor parties. Tell them Shine will follow up to plan it with them.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will follow up.' };
-  if (travelAsked.has(call.call_id)) return { result: 'Already noted. Tell them you will check with Shine and confirm with them.' };
-  travelAsked.add(call.call_id);
+  if (date) { const g = dateGate(a); if (!g.ok) return { result: clarifyResult(g) }; }
   const startTime = String(a.start_time || '').trim();
   const avail = /^\d{4}-\d{2}-\d{2}$/.test(date) ? await checkDate(sb, date, { startTime, minutes: pkg.minutes }) : { status: 'unknown' };
   const name = String(a.name || '').trim().slice(0, 60);
@@ -496,6 +545,9 @@ async function requestTravelBooking(call, a) {
     const client = await saveLead(st, from).catch(() => null);
     if (client?.id) await setLead(client.id, { lead_status: 'callback_requested', owner: 'shine', quoted_package: key, quoted_price: pkg.price, event_time: startTime || null,
       next_action: `Work out T&E for ${city}, confirm ${pkg.name}${date ? ` on ${date}` : ''}, then send the link`, next_action_at: new Date().toISOString(), last_contact_at: new Date().toISOString() });
+    if (client?.id) await setLeadClass(client.id, 'travel');
+    const seen = await upsertRequest(call, 'travel', { client_id: client?.id || null, phone: from, topic: note.slice(0, 200), slot_start: null });
+    if (seen === 'updated') return;
     await pushShine('Out of town booking: add T&E', `${name || prettyNumber(from)}: ${pkg.name} ${money(pkg.price)} + T&E in ${city}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Aura said you would confirm.`, client?.id || null);
   })().catch((e) => console.error('voice travel job', e.message));
   const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
@@ -516,10 +568,10 @@ async function requestCallback(call, a) {
   const job = (async () => {
     const st = { f: { name, notes: `Callback requested${when ? ` (${when})` : ''}${topic ? `: ${topic}` : ''}`, callback: number }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
     const client = await saveLead(st, from).catch(() => null);
-    if (client?.id) {
-      await setLead(client.id, { lead_status: 'callback_requested', owner: 'shine', next_action: `Call back${when ? ` (${when})` : ''}${topic ? `: ${topic}` : ''}`.slice(0, 200), last_contact_at: new Date().toISOString() });
-      await sbq('callbacks', { method: 'POST', body: JSON.stringify({ client_id: client.id, call_id: call.call_id, requested_window: when || null, topic: topic || null, phone: number, status: 'requested' }) }).catch((e) => console.error('voice callback row', e.message));
-    }
+    if (client?.id) await setLead(client.id, { lead_status: 'callback_requested', owner: 'shine', next_action: `Call back${when ? ` (${when})` : ''}${topic ? `: ${topic}` : ''}`.slice(0, 200), last_contact_at: new Date().toISOString() });
+    // A second request_callback in the same call (simulated call 7) updates the row; Shine is alerted once.
+    const seen = await upsertRequest(call, 'callback', { client_id: client?.id || null, requested_window: when || undefined, topic: topic || undefined, phone: number });
+    if (seen === 'updated') return;
     await pushShine('Callback requested', `${name || prettyNumber(from)}${when ? `, prefers ${when}` : ''}${topic ? `: ${topic}` : ''}`, client?.id || null);
   })().catch((e) => console.error('voice callback job', e.message));
   const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
@@ -544,9 +596,11 @@ async function sendSummary(call, a) {
   const text = `Hi${first ? ` ${first}` : ''}, this is Aura for Shine the Mentalist. As promised, the details we talked about:\n${lines.join('\n')}\nWhen you are ready, just reply here or call (737) 271-5308. Reply STOP to opt out.`;
   const ok = await textTo(from, text);
   if (!ok) return { result: 'Not sent: the text failed. Tell them Shine will follow up.' };
-  const client = await findClient(from).catch(() => null);
+  // A first-time caller has no record yet: make one (simulated call 3, a genuine researcher, ended with no status).
+  const client = await saveLead({ f: { name: String(a.name || '').trim().slice(0, 60), notes: `Asked for the details by text: ${lines.map((l) => l.split(',')[0]).join('; ')}` }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null }, from).catch(() => null);
   if (client?.id) {
     await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text }]) });
+    if (/premium/.test(pkgs)) await setLeadClass(client.id, 'premium'); else await setLeadClass(client.id, 'private');
     await setLead(client.id, { lead_status: 'not_yet_ready', owner: 'aura', next_action: 'Sent a summary; follow up if they get in touch', last_contact_at: new Date().toISOString() });
   }
   console.log('voice fn send_summary');
@@ -563,7 +617,9 @@ async function requestPremium(call, a) {
   const from = call.from_number || '';
   if (!eventEligible(type)) return { result: 'Not taken: Premium by phone is only for private birthday, bachelorette and bachelor parties. Tell them Shine will call them back.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will call them back.' };
-  if (premiumAsked.has(call.call_id)) {
+  if (date) { const g = dateGate(a); if (!g.ok) return { result: clarifyResult(g) }; }
+  const prior = await sbq(`callbacks?call_id=eq.${encodeURIComponent(call.call_id)}&kind=eq.premium&select=id&limit=1`).catch(() => null);
+  if ((prior && prior.length) || premiumAsked.has(call.call_id)) {
     // A second call in the same conversation adds details (an email, a wish) without alerting Shine again.
     const extra = { name: String(a.name || '').trim().slice(0, 60), email: /@/.test(String(a.email || '')) ? String(a.email).slice(0, 120) : undefined,
       notes: a.wants ? `Premium, more detail: ${String(a.wants).slice(0, 300)}` : undefined };
@@ -584,7 +640,10 @@ async function requestPremium(call, a) {
       pushShine('Aura: check this Premium request', `${name || prettyNumber(from)} asked for Premium but the lead looks corporate. Call them back.`, client.id);
       return;
     }
+    if (client?.id) await setLeadClass(client.id, 'premium');
+    const seen = await upsertRequest(call, 'premium', { client_id: client?.id || null, phone: from, topic: note.slice(0, 200) });
     if (client?.id) await setLead(client.id, { lead_status: 'premium_opportunity', quoted_package: 'premium', owner: 'shine', next_action: 'Set the Premium price ($2,000 to $2,500) and send the booking form', next_action_at: new Date().toISOString(), last_contact_at: new Date().toISOString() });
+    if (seen === 'updated') return;
     await pushShine('Premium lead: send the booking form', `${name || prettyNumber(from)}: ${type}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Set $2,000 to $2,500 and send the Premium link.`, client?.id || null);
   })().catch((e) => console.error('voice premium job', e.message));
   const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
@@ -656,13 +715,21 @@ async function retellDone(body) {
     recommended_package: pick('recommended_package') || undefined, outcome, objections: pick('objections') ? pick('objections').split(/\s*;\s*/).slice(0, 8) : undefined,
     lost_reason: pick('lost_reason') || undefined, lost_reason_source: pick('lost_reason') ? (pick('lost_reason_source') || 'inferred') : undefined, last_contact_at: new Date().toISOString() });
   const toolLog = (c.transcript_with_tool_calls || []).filter((t) => t.role === 'tool_call_result').map((t) => ({ name: (tools.find((x) => x.role === 'tool_call_invocation' && x.tool_call_id === t.tool_call_id) || {}).name || '', ok: !/^(Not sent|Not taken|Not available|Unknown)/.test(String(t.content || '')) && !/UNKNOWN/.test(String(t.content || '')), result: String(t.content || '').slice(0, 120) }));
-  const det = checkCall(turns.map((t) => ({ role: t.role, content: String(t.content) })), toolLog, { disconnection: c.disconnection_reason });
+  const det = checkCall(turns.map((t) => ({ role: t.role, content: String(t.content) })), toolLog, { disconnection: c.disconnection_reason, now: c.start_timestamp ? new Date(c.start_timestamp) : new Date() });
+  const corporate = pick('client_kind') === 'corporate';
+  if (client?.id) await setLeadClass(client.id, corporate ? 'corporate' : premium ? 'premium' : 'private');
+  if (corporate && client?.id) {
+    const seen = await upsertRequest({ call_id: id }, 'corporate', { client_id: client.id, phone: from, topic: (pick('notes') || pick('event_type') || 'Corporate inquiry').slice(0, 200) });
+    if (seen === 'nolog') console.log('voice corporate request not stored (table missing)');
+  }
+  const transcript = turns.map((t) => `${t.role === 'agent' ? 'Aura' : 'Caller'}: ${noDash(t.content)}`).join('\n').slice(0, 60000);
   const row = { call_id: id, client_id: client?.id || null, from_number: from, started_at: c.start_timestamp ? new Date(c.start_timestamp).toISOString() : null,
     duration_sec: c.duration_ms ? Math.round(c.duration_ms / 1000) : null, handled_by: 'aura', mode, outcome, lead_status: ls.lead_status,
     package_quoted: linkSent ? (pick('quote').match(/signature|deluxe30|deluxe/i)?.[0]?.toLowerCase() || null) : premium ? 'premium' : null,
     premium, corporate: pick('client_kind') === 'corporate', callback, link_sent: linkSent, disconnection: c.disconnection_reason || null,
     latency_ms: c.latency?.e2e?.p50 ? Math.round(c.latency.e2e.p50) : null, tool_failures: toolLog.filter((t) => !t.ok).length,
-    flags: det.flags, policy_version: c.metadata?.policy || null };
+    flags: det.flags, policy_version: c.metadata?.policy || null,
+    transcript, summary: c.call_analysis?.call_summary ? String(c.call_analysis.call_summary).slice(0, 1000) : null };
   await sbq('aura_calls', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify(row) }).catch((e) => console.error('voice aura_calls', e.message));
   // The model review takes a few seconds; it never changes anything live, it only stores advice for Shine.
   const review = await reviewCall(turns.map((t) => `${t.role === 'agent' ? 'Aura' : 'Caller'}: ${t.content}`).join('\n'), det).catch(() => null);
@@ -683,6 +750,17 @@ export default async function handler(req, res) {
     if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) { res.status(401).send('{"error":"unauthorized"}'); return; }
     try { res.status(200).send(JSON.stringify(await runFollowups())); }
     catch (e) { console.error('voice followups', e.message); res.status(500).send('{"ok":false}'); }
+    return;
+  }
+  // Aura 2.0: the app's Needs your attention list, its actions, and one call's detail (dashboard token).
+  if (['attention', 'attention-resolve', 'call'].includes(req.query.step)) {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method !== 'POST' || !tokenValid((req.body || {}).token)) { res.status(401).send('{"error":"unauthorized"}'); return; }
+    try {
+      const b = req.body || {};
+      const out = req.query.step === 'attention' ? await attention() : req.query.step === 'call' ? await callDetail(b.callId) : await resolveAttention(b);
+      res.status(out && out.error ? 400 : 200).send(JSON.stringify(out));
+    } catch (e) { console.error('voice', req.query.step, e.message); res.status(500).send('{"error":"failed"}'); }
     return;
   }
   // Aura 2.0: analytics for the ShineBooking app (dashboard token).
@@ -744,12 +822,19 @@ export default async function handler(req, res) {
 
   // 1a. Shine's leg answered (by him, or by his voicemail): only a key press bridges.
   if (step === 'whisper') {
-    const accept = esc(`${base}?step=accept`);
+    const accept = esc(`${base}?step=accept&from=${encodeURIComponent(caller)}`);
     res.status(200).send(twiml(
       `<Gather numDigits="1" timeout="7" action="${accept}" method="POST">${say(`Business call from ${spokenNumber(caller)}. Press 1 to take it.`)}</Gather><Hangup/>`));
     return;
   }
   if (step === 'accept') {
+    // Shine pressed 1 and took the call himself: counted as "answered by Shine" in the analytics.
+    if (String(p.Digits) === '1') {
+      const from = String(req.query.from || '');
+      const known = await findClient(from).catch(() => null);
+      await sbq('aura_calls', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify({ call_id: `tw:${String(p.CallSid || '').slice(0, 60)}`, from_number: from || null,
+        client_id: known?.id || null, handled_by: 'shine', mode: 'available', outcome: 'answered_by_shine', started_at: new Date().toISOString(), policy_version: POLICY_VERSION }) }).catch((e) => console.error('voice shine answered', e.message));
+    }
     res.status(200).send(twiml(String(p.Digits) === '1' ? '' : '<Hangup/>'));
     return;
   }
@@ -855,10 +940,25 @@ async function finish(st, from, client, by = 'the assistant', opts = {}) {
 // paid, booked, void or expired). Also reminds Shine of Premium and corporate leads still waiting on him.
 export async function runFollowups(now = new Date(), deps = {}) {
   const send = deps.textTo || textTo;
-  const out = { swept: await sweepQuotes(now).catch((e) => ({ error: e.message })), sent: 0, skipped: 0, reminders: 0 };
+  // Payments first: a paid checkout must be fulfilled before its hold is swept away (lib/payments.js).
+  const recovered = await recoverPayments(now, { retrieveSession: deps.retrieveSession || retrieveSession, sb: async (q) => { try { return await sbq(q); } catch { return null; } }, now })
+    .catch((e) => ({ error: e.message }));
+  const out = { recovered, swept: await sweepQuotes(now).catch((e) => ({ error: e.message })), sent: 0, skipped: 0, reminders: 0 };
+  // Switches (app_settings, set in the ShineBooking app). Both default OFF: follow-up texts and transcript deletion
+  // start only when Shine turns them on.
+  const cfg = (await sbq('app_settings?id=eq.1&select=followups_enabled,transcript_retention_days,transcript_purge_enabled').catch(() => []))[0] || {};
+  out.followupsEnabled = cfg.followups_enabled === true;
+  if (cfg.transcript_purge_enabled === true) {
+    const days = Math.max(30, Number(cfg.transcript_retention_days) || 90);
+    const cut = encodeURIComponent(new Date(now - days * 86400e3).toISOString());
+    // Only the transcript text goes; the call record (outcome, score, links, booking) stays.
+    const purged = await sbq(`aura_calls?created_at=lt.${cut}&transcript=not.is.null`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ transcript: null, transcript_purged_at: now.toISOString() }) }).catch(() => []);
+    out.transcriptsPurged = purged.length;
+  }
   if (!inBusinessHours(now)) { out.note = 'outside business hours'; return out; }
   const since = new Date(now.getTime() - 8 * 86400e3).toISOString();
-  const quotes = await sbq(`quotes?status=in.(open,checkout)&created_by=eq.aura&created_at=gt.${encodeURIComponent(since)}&select=id,client_id,package,event_date,created_at,expires_at&order=created_at.asc&limit=200`).catch(() => []);
+  // Only links the caller agreed to receive by text (sms_consent), and only when Shine has switched follow-ups on.
+  const quotes = !out.followupsEnabled ? [] : await sbq(`quotes?status=in.(open,checkout)&created_by=eq.aura&sms_consent=eq.true&created_at=gt.${encodeURIComponent(since)}&select=id,client_id,package,event_date,created_at,expires_at&order=created_at.asc&limit=200`).catch(() => []);
   for (const q of quotes) {
     const ageH = (now - new Date(q.created_at)) / 3600e3;
     const stepIdx = FOLLOWUP.linkSteps.filter((h) => ageH >= h).length - 1;
@@ -899,45 +999,122 @@ export async function runFollowups(now = new Date(), deps = {}) {
 }
 
 // ---- Aura 2.0: analytics ----------------------------------------------------
+// One date range for everything: rows CREATED in [from, to] (Austin dates). Conversions are cohorts: of the links sent
+// in the range, how many are booked now. Leads are unique clients, not calls. Money is split three ways: booked revenue
+// (package prices of those bookings), deposits collected and all payments collected (Stripe, by payment date).
 export async function analytics({ from, to }, deps = {}) {
   const q = deps.sbq || sbq;
   const day = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? d : null;
-  const end = day(to) || new Date().toISOString().slice(0, 10);
+  const end = day(to) || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
   const start = day(from) || new Date(Date.parse(end) - 29 * 86400e3).toISOString().slice(0, 10);
   const span = Date.parse(end) - Date.parse(start) + 86400e3;
   const prevStart = new Date(Date.parse(start) - span).toISOString().slice(0, 10);
-  const range = (a, b) => `created_at=gte.${a}T00:00:00Z&created_at=lt.${new Date(Date.parse(b) + 86400e3).toISOString().slice(0, 10)}T00:00:00Z`;
-  const [calls, prevCalls, quotes, prevQuotes, fups, lost] = await Promise.all([
-    q(`aura_calls?${range(start, end)}&select=*&order=created_at.desc&limit=1000`).catch(() => []),
-    q(`aura_calls?${range(prevStart, new Date(Date.parse(start) - 86400e3).toISOString().slice(0, 10))}&select=outcome,link_sent&limit=1000`).catch(() => []),
-    q(`quotes?${range(start, end)}&select=id,package,price,deposit,status&limit=1000`).catch(() => []),
-    q(`quotes?${range(prevStart, new Date(Date.parse(start) - 86400e3).toISOString().slice(0, 10))}&select=price,status&limit=1000`).catch(() => []),
-    q(`followups?${range(start, end)}&select=quote_id,kind,status&limit=1000`).catch(() => []),
-    q(`clients?lost_reason=not.is.null&last_contact_at=gte.${start}T00:00:00Z&select=lost_reason,lost_reason_source&limit=1000`).catch(() => []),
+  const prevEnd = new Date(Date.parse(start) - 86400e3).toISOString().slice(0, 10);
+  // Austin midnight boundaries (CST/CDT), not UTC midnight.
+  const edge = (d) => { const off = new Date(`${d}T12:00:00Z`).toLocaleString('en-US', { timeZone: 'America/Chicago', timeZoneName: 'shortOffset' }).match(/GMT([+-]\d+)/); return new Date(Date.parse(`${d}T00:00:00Z`) - (off ? Number(off[1]) : -6) * 3600e3).toISOString(); };
+  const next = (d) => new Date(Date.parse(d) + 86400e3).toISOString().slice(0, 10);
+  const range = (a, b, col = 'created_at') => `${col}=gte.${encodeURIComponent(edge(a))}&${col}=lt.${encodeURIComponent(edge(next(b)))}`;
+  const [calls, prevCalls, quotes, prevQuotes, fups, lost, pays, cfg, reqs] = await Promise.all([
+    q(`aura_calls?${range(start, end)}&select=call_id,client_id,handled_by,outcome,lead_status,flags,duration_sec,latency_ms,tool_failures,premium,corporate,callback,link_sent,quality_score,needs_review,created_at&order=created_at.desc&limit=2000`).catch(() => []),
+    q(`aura_calls?${range(prevStart, prevEnd)}&select=handled_by&limit=2000`).catch(() => []),
+    q(`quotes?${range(start, end)}&select=id,client_id,package,price,deposit,status&limit=2000`).catch(() => []),
+    q(`quotes?${range(prevStart, prevEnd)}&select=price,status&limit=2000`).catch(() => []),
+    q(`followups?${range(start, end)}&select=quote_id,kind,status&limit=2000`).catch(() => []),
+    q(`clients?lost_reason=not.is.null&${range(start, end, 'last_contact_at')}&select=lost_reason,lost_reason_source&limit=2000`).catch(() => []),
+    q(`fulfillments?${range(start, end)}&status=in.(done,resolved,needs_review)&select=kind,amount_cents,detail,resolution&limit=2000`).catch(() => []),
+    q('app_settings?id=eq.1&select=followups_enabled').catch(() => []),
+    q(`callbacks?${range(start, end)}&select=kind,client_id&limit=2000`).catch(() => []),
   ]);
-  const booked = quotes.filter((x) => x.status === 'booked');
-  const prevBooked = prevQuotes.filter((x) => x.status === 'booked');
   const sum = (a, k) => a.reduce((n, x) => n + (Number(x[k]) || 0), 0);
   const avg = (a, k) => { const v = a.map((x) => Number(x[k])).filter((n) => n > 0); return v.length ? Math.round(v.reduce((m, n) => m + n, 0) / v.length) : 0; };
   const pct = (n, d) => (d ? Math.round((n * 1000) / d) / 10 : 0);
-  const qualified = calls.filter((c) => c.lead_status && !['spam', 'new_inquiry'].includes(c.lead_status)).length;
+  const conv = (n, d, label) => ({ pct: pct(n, d), numerator: n, denominator: d, label });
+  const ofAura = calls.filter((c) => c.handled_by !== 'shine');
+  const leadIds = new Set(calls.map((c) => c.client_id).filter(Boolean));
+  const qualifiedIds = new Set(ofAura.filter((c) => c.client_id && c.lead_status && !['spam', 'new_inquiry'].includes(c.lead_status)).map((c) => c.client_id));
+  const uniq = (rows, k) => new Set(rows.filter((c) => c[k] && c.client_id).map((c) => c.client_id)).size;
+  const booked = quotes.filter((x) => x.status === 'booked');
+  const prevBooked = prevQuotes.filter((x) => x.status === 'booked');
   const quotedFups = new Set(fups.filter((f) => f.quote_id && f.status === 'sent').map((f) => f.quote_id));
+  const bookedLeads = new Set(booked.map((x) => x.client_id).filter(Boolean));
   const lostMap = {};
   for (const l of lost) { const k = `${l.lost_reason}|${l.lost_reason_source || 'inferred'}`; lostMap[k] = (lostMap[k] || 0) + 1; }
+  const money = pays.filter((p) => p.resolution !== 'refunded' && p.resolution !== 'dismiss');
   return {
+    source: 'live',
     range: { from: start, to: end },
-    calls: { total: calls.length, byShine: 0, byAura: calls.filter((c) => c.handled_by === 'aura').length, byFallback: calls.filter((c) => c.handled_by === 'fallback').length,
-      missed: calls.filter((c) => c.outcome === 'silent').length, dropped: calls.filter((c) => (c.flags || []).includes('dropped_call')).length,
-      avgDurationSec: avg(calls, 'duration_sec'), avgLatencyMs: avg(calls, 'latency_ms'), toolFailures: sum(calls, 'tool_failures') },
-    sales: { qualified, linksSent: quotes.length, bookingsConfirmed: booked.length, conversionPct: pct(booked.length, quotes.length),
-      avgBookingValue: booked.length ? Math.round(sum(booked, 'price') / booked.length) : 0, bookedRevenue: sum(booked, 'price'), depositsCollected: sum(quotes.filter((x) => ['paid', 'booked'].includes(x.status)), 'deposit'),
-      pipelineValue: sum(quotes.filter((x) => ['open', 'checkout'].includes(x.status)), 'price') },
+    calls: { total: calls.length, answeredByShine: calls.filter((c) => c.handled_by === 'shine').length, byAura: calls.filter((c) => c.handled_by === 'aura').length,
+      byFallback: calls.filter((c) => c.handled_by === 'fallback').length, missed: ofAura.filter((c) => c.outcome === 'silent').length,
+      dropped: ofAura.filter((c) => (c.flags || []).includes('dropped_call')).length, avgDurationSec: avg(ofAura, 'duration_sec'), avgLatencyMs: avg(ofAura, 'latency_ms'), toolFailures: sum(ofAura, 'tool_failures') },
+    leads: { unique: leadIds.size, qualified: qualifiedIds.size, premium: uniq(calls, 'premium'), corporate: uniq(calls, 'corporate'), callbacks: uniq(calls, 'callback'), travel: new Set(reqs.filter((r) => r.kind === 'travel').map((r) => r.client_id || Math.random())).size },
+    sales: { linksSent: quotes.length, bookingsFromLinks: booked.length,
+      linkConversion: conv(booked.length, quotes.length, 'Booking links sent in this range that are now booked'),
+      leadConversion: conv(bookedLeads.size, leadIds.size, 'Unique callers in this range who booked through a link'),
+      bookedRevenue: sum(booked, 'price'), avgBookingValue: booked.length ? Math.round(sum(booked, 'price') / booked.length) : 0,
+      pipelineValue: sum(quotes.filter((x) => ['open', 'checkout'].includes(x.status)), 'price'),
+      depositsCollected: Math.round(money.filter((p) => p.kind === 'quote' || p.kind === 'link' || p.detail?.type === 'deposit').reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
+      paymentsCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100) },
     packages: Object.fromEntries(['deluxe', 'deluxe30', 'signature', 'premium'].map((k) => [k, booked.filter((x) => x.package === k).length])),
-    opportunities: { premium: calls.filter((c) => c.premium).length, corporate: calls.filter((c) => c.corporate).length, callbacks: calls.filter((c) => c.callback).length },
-    followups: { sent: fups.filter((f) => f.status === 'sent' && f.quote_id).length, conversions: booked.filter((x) => quotedFups.has(x.id)).length },
+    followups: { enabled: (cfg[0] || {}).followups_enabled === true, sent: fups.filter((f) => f.status === 'sent' && f.quote_id).length, conversions: booked.filter((x) => quotedFups.has(x.id)).length },
     lost: Object.entries(lostMap).map(([k, count]) => ({ reason: k.split('|')[0], source: k.split('|')[1], count })).sort((a, b) => b.count - a.count),
-    quality: { avgScore: avg(calls, 'quality_score'), needsReview: calls.filter((c) => c.needs_review).length,
-      recent: calls.filter((c) => c.quality_score != null).slice(0, 15).map((c) => ({ callId: c.call_id, date: String(c.created_at).slice(0, 10), score: c.quality_score, flags: c.flags || [], outcome: c.outcome })) },
-    previous: { callsTotal: prevCalls.length, bookingsConfirmed: prevBooked.length, bookedRevenue: sum(prevBooked, 'price'), conversionPct: pct(prevBooked.length, prevQuotes.length) },
+    quality: { avgScore: avg(ofAura, 'quality_score'), needsReview: ofAura.filter((c) => c.needs_review).length,
+      recent: ofAura.filter((c) => c.quality_score != null).slice(0, 15).map((c) => ({ callId: c.call_id, date: String(c.created_at).slice(0, 10), score: c.quality_score, flags: c.flags || [], outcome: c.outcome })) },
+    previous: { callsTotal: prevCalls.length, bookingsFromLinks: prevBooked.length, bookedRevenue: sum(prevBooked, 'price'), linkConversionPct: pct(prevBooked.length, prevQuotes.length) },
+    definitions: {
+      range: 'Everything counts by the day it was created, in Austin time, from the first to the last day inclusive.',
+      leads: 'Unique callers (one per client), not calls.',
+      linkConversion: 'Of the booking links Aura sent in this range, how many are booked now.',
+      leadConversion: 'Of the unique callers in this range, how many booked through a link.',
+      bookedRevenue: 'Package prices of the bookings made from those links (the full fee, not just the deposit).',
+      depositsCollected: 'Deposits paid through Stripe in this range.',
+      paymentsCollected: 'Every Stripe payment in this range: deposits, balances and invoices, excluding refunded ones you marked.',
+      answeredByShine: 'Calls you took yourself by pressing 1.',
+    },
   };
+}
+
+// ---- Needs your attention ------------------------------------------------------------------------------------------
+const REQUEST_TITLES = { callback: 'Call back', premium: 'Premium quote to send', travel: 'Out of town: add T&E and confirm', corporate: 'Corporate inquiry' };
+export async function attention() {
+  const reqs = await sbq('callbacks?status=eq.requested&select=id,kind,client_id,call_id,requested_window,topic,phone,created_at&order=created_at.desc&limit=100').catch(() => []);
+  const ids = [...new Set(reqs.map((r) => r.client_id).filter(Boolean))];
+  const names = {};
+  if (ids.length) (await sbq(`clients?id=in.(${ids.join(',')})&select=id,name&limit=100`).catch(() => [])).forEach((c) => { names[c.id] = c.name; });
+  const items = reqs.map((r) => ({ id: String(r.id), kind: r.kind || 'callback', at: r.created_at, clientId: r.client_id || null, bookingId: null, callId: r.call_id || null,
+    title: `${REQUEST_TITLES[r.kind] || 'Call back'}: ${names[r.client_id] || r.phone || 'caller'}`,
+    detail: [r.requested_window && `Prefers ${r.requested_window}`, r.topic].filter(Boolean).join('. ').slice(0, 240), actions: ['done'] }));
+  items.push(...await paymentsNeedingShine());
+  const review = await sbq('aura_calls?needs_review=eq.true&reviewed_at=is.null&select=call_id,client_id,quality_score,flags,created_at&order=created_at.desc&limit=30').catch(() => []);
+  items.push(...review.map((c) => ({ id: c.call_id, kind: 'call_review', at: c.created_at, clientId: c.client_id || null, bookingId: null, callId: c.call_id,
+    title: `Call to review${c.quality_score != null ? `, score ${c.quality_score}` : ''}`, detail: (c.flags || []).slice(0, 3).join(', ').replace(/_/g, ' ') || 'Flagged by the call review.', actions: ['reviewed'] })));
+  items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const counts = {};
+  items.forEach((i) => { counts[i.kind] = (counts[i.kind] || 0) + 1; });
+  return { items, counts };
+}
+
+async function resolveAttention({ kind, id, action }) {
+  const now = new Date().toISOString();
+  if (kind === 'payment') return resolvePayment(String(id || ''), String(action || ''));
+  if (kind === 'call_review') {
+    if (action !== 'reviewed') return { error: 'Unknown action.' };
+    await sbq(`aura_calls?call_id=eq.${encodeURIComponent(String(id || ''))}`, { method: 'PATCH', body: JSON.stringify({ reviewed_at: now }) });
+    return { ok: true };
+  }
+  if (['callback', 'premium', 'travel', 'corporate'].includes(kind)) {
+    if (action !== 'done' || !/^\d+$|^[0-9a-f-]{36}$/i.test(String(id || ''))) return { error: 'Unknown action.' };
+    await sbq(`callbacks?id=eq.${encodeURIComponent(String(id))}`, { method: 'PATCH', body: JSON.stringify({ status: 'done', updated_at: now }) });
+    return { ok: true };
+  }
+  return { error: 'Unknown kind.' };
+}
+
+async function callDetail(callId) {
+  const id = String(callId || '');
+  if (!/^[\w:.-]{4,90}$/.test(id)) return { error: 'Bad call id.' };
+  const c = (await sbq(`aura_calls?call_id=eq.${encodeURIComponent(id)}&select=*&limit=1`))[0];
+  if (!c) return { error: 'Not found.' };
+  return { call: { callId: c.call_id, date: c.started_at || c.created_at, from: c.from_number || null, outcome: c.outcome || null, score: c.quality_score ?? null,
+    flags: c.flags || [], needsReview: !!c.needs_review, summary: c.summary || null, transcript: c.transcript || null, transcriptPurgedAt: c.transcript_purged_at || null,
+    review: c.quality || null, clientId: c.client_id || null, handledBy: c.handled_by || null } };
 }

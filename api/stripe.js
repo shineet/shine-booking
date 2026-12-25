@@ -5,40 +5,16 @@
 // authenticity by re-fetching the session from Stripe (see lib/stripe.js), so no webhook
 // signing secret is required — you only ever set STRIPE_SECRET_KEY.
 
-import { createCheckoutSession, retrieveSession } from '../lib/stripe.js';
+import { createCheckoutSession, retrieveSession, verifyWebhookSignature } from '../lib/stripe.js';
 import { applyChargeRefunds } from '../lib/refunds.js';
-import { getQuote, publicView, startCheckout, onQuotePaid, createQuote, sbq } from '../lib/quotes.js';
+import { getQuote, publicView, startCheckout, createQuote, sbq } from '../lib/quotes.js';
 import { tokenValid } from '../lib/dashboard-token.js';
-import { internalKey } from '../lib/internal-key.js';
+import { handlePaidSession } from '../lib/payments.js';
+import { signQuery, verifyQuery, offerPrice } from '../lib/link-offer.js';
 
 // Soft Supabase GET for the availability check (rows, or null when unreadable).
 async function sbSoft(path) {
   try { return await sbq(path); } catch (e) { console.error('stripe sb', e.message); return null; }
-}
-async function alertShine(title, body) {
-  try { const { notify } = await import('../lib/apns.js'); await notify({ title, body }); } catch (e) { console.error('alert push', e.message); }
-  try {
-    await fetch('https://api.resend.com/emails', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.RESEND_KEY}` },
-      body: JSON.stringify({ from: 'Shine Booking Assistant <shine@texasmentalist.com>', to: 'shinethementalist@gmail.com', subject: `Action needed: ${title}`, text: body }) });
-  } catch (e) { console.error('alert email', e.message); }
-}
-// The booking for a paid quote: the same select-package path the pricing page uses, fed ONLY from the quote row.
-async function bookFromQuote(q, session) {
-  const md = session.metadata || {};
-  const r = await fetch(`${APP_BASE}/api/select-package`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': internalKey() },
-    body: JSON.stringify({ clientId: q.client_id, name: md.name || undefined, contact: md.contact || undefined, category: 'private',
-      tier: q.package === 'deluxe30' ? 'deluxe' : q.package, label: q.package === 'signature' ? 'Signature' : q.package === 'deluxe30' ? 'Deluxe (30 min)' : 'Deluxe',
-      price: q.price, format: 'stage', readyToBook: true }),
-  });
-  if (!r.ok) throw new Error(`select-package ${r.status}`);
-  const rows = await sbq(`clients?id=eq.${q.client_id}&select=booking_id&limit=1`);
-  const bookingId = rows[0] && rows[0].booking_id;
-  if (!bookingId) throw new Error('no booking id after select-package');
-  await sbq(`bookings?id=eq.${bookingId}`, { method: 'PATCH', body: JSON.stringify({ deposit_paid: true, payment_amount: q.deposit, stripe_session_id: session.id,
-    start_time: q.start_time || undefined, event_date: q.event_date || undefined }) });
-  if (q.client_id) await sbq(`clients?id=eq.${q.client_id}`, { method: 'PATCH', body: JSON.stringify({ lead_status: 'booking_confirmed', outcome: 'booked', next_action: null }) }).catch(() => {});
-  return { bookingId };
 }
 
 const APP_BASE = 'https://shine-booking.vercel.app';
@@ -66,138 +42,50 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') { res.status(405).json({ error: 'Method not allowed' }); return; }
 
   // ── Webhook path (Stripe posts here) ──────────────────────────────────────
+  // Trust comes from re-reading the session from Stripe with our secret key (lib/payments.js). The Stripe-Signature
+  // check is an extra layer, used when STRIPE_WEBHOOK_SECRET is set and the raw body reached us.
   if (req.headers['stripe-signature']) {
+    let event = req.body;
+    const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : null;
+    if (process.env.STRIPE_WEBHOOK_SECRET) {
+      if (raw && !verifyWebhookSignature(raw, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET)) {
+        console.error('stripe webhook: bad signature'); res.status(400).json({ error: 'bad signature' }); return;
+      }
+      if (!raw) console.log('stripe webhook: signature not checked (body arrived parsed); session re-read from Stripe instead');
+    }
+    if (typeof event === 'string' || Buffer.isBuffer(event)) { try { event = JSON.parse(String(event)); } catch (e) { event = {}; } }
     try {
-      let event = req.body;
-      if (typeof event === 'string') { try { event = JSON.parse(event); } catch (e) { event = {}; } }
-
       // A refund made in the Stripe dashboard: take it off the booking (lib/refunds.js).
       if (event && event.type === 'charge.refunded' && event.data && event.data.object && event.data.object.id) {
         try { console.log('refunds applied:', JSON.stringify(await applyChargeRefunds(event.data.object.id))); }
         catch (e) { console.error('Refund apply failed:', e.message); }
       }
-
-      if (event && event.type === 'checkout.session.completed' && event.data && event.data.object) {
-        // Verify by re-reading the session from Stripe (don't trust the posted body).
-        let session = null;
-        try { session = await retrieveSession(event.data.object.id); }
-        catch (e) { console.error('Session re-fetch failed:', e.message); }
-
-        // Aura 2.0 quote: booked from the stored quote only, exactly once.
-        if (session && session.payment_status === 'paid' && session.metadata && session.metadata.quoteId) {
-          const r = await onQuotePaid(session, { book: bookFromQuote, alert: alertShine, sb: sbSoft });
-          console.log('stripe quote paid', session.metadata.quoteId, r);
-          if (r === 'booked') {
-            try { const { notify } = await import('../lib/apns.js'); await notify({ title: 'Deposit paid: booked', body: `$${(session.amount_total || 0) / 100} deposit received. The booking is confirmed.` }); } catch (e) {}
-          }
-          res.status(200).json({ received: true, quote: r });
-          return;
-        }
-
-        // Legacy path: a retried webhook must not run select-package (and its emails) twice.
-        if (session && session.payment_status === 'paid') {
-          try {
-            await sbq('stripe_events_seen', { method: 'POST', body: JSON.stringify({ session_id: session.id }) });
-          } catch (e) {
-            if (e.status === 409 || /duplicate|23505/.test(e.body || '')) { console.log('stripe duplicate webhook', session.id); res.status(200).json({ received: true, duplicate: true }); return; }
-            console.error('stripe idempotency table', e.message);   // table missing before the migration: carry on as before
-          }
-        }
-
-        if (session && session.payment_status === 'paid') {
-          const md        = session.metadata || {};
-          let   bookingId = md.bookingId || '';
-          const type      = md.type || 'payment';
-          const amount    = (session.amount_total || 0) / 100;
-          // What counts towards the fee. The charge can include a card fee
-          // (and a tip) that the client paid on top; recording those as paid
-          // made the invoice take them off the balance (Bradley B., Oct 2026:
-          // paid $258 for a $250 deposit and was shown $242 owing, not $250).
-          const credit    = Number(md.credit) > 0 ? Number(md.credit) : amount;
+      if (event && ['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type) && event.data && event.data.object) {
+        const session = await retrieveSession(event.data.object.id);   // throws -> 500 -> Stripe retries
+        const r = await handlePaidSession(session, { sb: sbSoft, retrieveSession });
+        console.log('stripe paid session', session.id, r);
+        if (r === 'busy') { res.status(503).json({ retry: true }); return; }   // another delivery is working on it right now
+        const md = session.metadata || {};
+        const amount = (session.amount_total || 0) / 100;
+        if (r === 'done' && md.quoteId) {
+          try { const { notify } = await import('../lib/apns.js'); await notify({ title: 'Deposit paid: booked', body: `$${amount} deposit received. The booking is confirmed.` }); } catch (e) {}
+        } else if ((r === 'done' || r === 'needs_review') && !md.quoteId) {
           const payerEmail = (session.customer_details && session.customer_details.email) || session.customer_email || 'unknown';
-
-          // Pricing-page "Pay deposit & book": the payment gates the booking. Reuse
-          // select-package (marks booked, creates the booking, sends the intake), then
-          // read the booking it linked to the client so we can mark the deposit below.
-          if (md.bookOnPay === '1' && md.clientId) {
-            try {
-              await fetch(`${APP_BASE}/api/select-package`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': internalKey() },
-                body: JSON.stringify({
-                  clientId: md.clientId,
-                  name: md.name || undefined,
-                  contact: md.contact || undefined,
-                  category: md.category || undefined,
-                  tier: md.tier || undefined,
-                  label: md.label || undefined,
-                  price: md.price ? Number(md.price) : undefined,
-                  format: md.format || undefined,
-                  strollingDurationMinutes: md.dur ? Number(md.dur) : undefined,
-                  readyToBook: true
-                })
-              });
-            } catch (e) { console.error('bookOnPay select-package call failed:', e.message); }
-            try {
-              const cRes = await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${md.clientId}&select=booking_id&limit=1`, { headers: sbHeaders() });
-              const cRows = await cRes.json();
-              if (Array.isArray(cRows) && cRows[0] && cRows[0].booking_id) bookingId = cRows[0].booking_id;
-            } catch (e) { console.error('bookOnPay booking lookup failed:', e.message); }
-          }
-
-          // payment_amount is the running total paid, so a balance payment adds
-          // to the deposit rather than replacing it (Bradley B., Oct 31 2026: the
-          // $250 balance overwrote the $250 deposit and the app showed $250 paid
-          // against $500). Stripe can deliver the same event twice; a session
-          // already recorded is not added again.
-          let paidSoFar = 0, alreadyRecorded = false;
-          if (bookingId) {
-            try {
-              const pRes = await fetch(`${process.env.SUPABASE_URL}/rest/v1/bookings?id=eq.${bookingId}&select=payment_amount,stripe_session_id&limit=1`, { headers: sbHeaders() });
-              const pRows = await pRes.json();
-              if (Array.isArray(pRows) && pRows[0]) {
-                paidSoFar = Number(pRows[0].payment_amount) || 0;
-                alreadyRecorded = pRows[0].stripe_session_id === session.id;
-              }
-            } catch (e) { console.error('Booking paid-so-far lookup failed:', e.message); }
-          }
-
-          if (bookingId && !alreadyRecorded) {
-            const patch = {
-              deposit_paid: true, // any successful payment satisfies the deposit
-              paid_at: new Date().toISOString(),
-              payment_amount: paidSoFar + credit,
-              payment_type: type,
-              stripe_session_id: session.id
-            };
-            if (type === 'full') patch.paid_in_full = true;
-            try {
-              await fetch(`${process.env.SUPABASE_URL}/rest/v1/bookings?id=eq.${bookingId}`, {
-                method: 'PATCH',
-                headers: { ...sbHeaders(), 'Content-Type': 'application/json' },
-                body: JSON.stringify(patch)
-              });
-            } catch (e) { console.error('Booking mark-paid failed:', e.message); }
-          }
-
           try {
             await fetch('https://api.resend.com/emails', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.RESEND_KEY}` },
-              body: JSON.stringify({
-                from: 'Shine Booking Assistant <shine@texasmentalist.com>',
-                to: 'shinethementalist@gmail.com',
-                subject: `💵 Payment received: $${amount} (${type})`,
-                text: `A ${type} payment of $${amount} just came in via Stripe.\n\nFrom: ${payerEmail}\nBooking: ${bookingId || 'n/a'}\n\n${bookingId ? 'The booking is now marked paid in the app.' : '(No booking id on this payment — mark it manually.)'}`
-              })
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.RESEND_KEY}` },
+              body: JSON.stringify({ from: 'Shine Booking Assistant <shine@texasmentalist.com>', to: 'shinethementalist@gmail.com',
+                subject: `💵 Payment received: $${amount} (${md.type || 'payment'})`,
+                text: `A ${md.type || 'payment'} payment of $${amount} just came in via Stripe.\n\nFrom: ${payerEmail}\nBooking: ${md.bookingId || 'n/a'}\n\n${r === 'done' ? 'It is recorded in the app.' : 'It needs you: open Needs your attention in the app.'}` })
             });
           } catch (e) { console.error('Payment notify failed:', e.message); }
         }
       }
-      // Always 200 so Stripe doesn't keep retrying.
       res.status(200).json({ received: true });
     } catch (e) {
-      console.error('Stripe webhook error:', e);
-      res.status(200).json({ received: true, error: e.message });
+      // Not 200: Stripe retries for up to three days, and the fulfilment ledger makes the retry safe.
+      console.error('Stripe webhook error:', e.message);
+      res.status(500).json({ received: false });
     }
     return;
   }
@@ -267,6 +155,15 @@ export default async function handler(req, res) {
       return;
     }
 
+    // Shine's app signs a pricing link before sending it (dashboard token). Checkout prices a signed link on the server.
+    if (body.action === 'link-sign') {
+      if (!tokenValid(body.token)) { res.status(401).json({ error: 'Not signed in.' }); return; }
+      const q = String(body.query || '').replace(/^\?/, '');
+      if (!q || q.length > 4000) { res.status(400).json({ error: 'No link to sign.' }); return; }
+      res.status(200).json({ query: signQuery(q) });
+      return;
+    }
+
     // Aura 2.0: the booking page reads a quote (safe fields only) and starts its checkout. No price comes from the browser.
     if (body.action === 'quote-view') {
       const q = await getQuote(body.q);
@@ -277,7 +174,7 @@ export default async function handler(req, res) {
       const r = await startCheckout(body.q, { name: body.name || '', contact: body.contact || '',
         successUrl: `${APP_BASE}/payment-success.html`, cancelUrl: `${APP_BASE}/pricing.html?qt=${encodeURIComponent(String(body.q || ''))}` },
         { createCheckoutSession, sb: sbSoft });
-      res.status(r.ok ? 200 : 409).json(r);
+      res.status(r.ok ? 200 : r.reason === 'busy' ? 202 : 409).json(r);
       return;
     }
     // Shine's app/dashboard can make a quote too (any agreed price), signed in with the dashboard token.
@@ -293,22 +190,43 @@ export default async function handler(req, res) {
 
     if (body.action !== 'create') { res.status(400).json({ error: 'Unknown action' }); return; }
 
-    // Legacy create (Shine's own agreed-price links, invoices). The amount still comes from the page, so bound it:
-    // a booking-on-payment checkout must be internally consistent and at least the configured floor. Aura's links
-    // never use this path (quotes above). See docs: Shine's app should move to quote-create.
-    if (body.extraMetadata && body.extraMetadata.bookOnPay === '1') {
-      const price = Number(body.extraMetadata.price), credit = Number(body.credit), amt = Number(body.amountDollars);
-      const floor = Number(process.env.LEGACY_LINK_FLOOR || 300);
-      const bad = !(price >= floor) || !(credit >= price * 0.25) || !(credit <= price) || !(amt >= credit) || !(amt <= credit * 1.1 + 1);
-      if (bad) {
-        console.error('stripe legacy create refused', JSON.stringify({ price, credit, amt }));
-        await alertShine('A booking checkout was refused', `Someone tried to pay a deposit of $${amt} on a $${price} package (minimum $${floor}). It was blocked. If this was a real client, send them a fresh link from the app.`);
-        res.status(400).json({ error: 'This booking link is not valid any more. Please text Shine for a new one.' });
-        return;
-      }
+    // Pricing links and invoices (2026-12-25 stabilization). The amount is worked out HERE, never taken from the page:
+    //  - pricing link (bookOnPay): from the link's own parameters. A link the server signed books on payment; an older
+    //    unsigned link can still be paid, priced from the link as written, and its booking waits for Shine to confirm.
+    //  - invoice: never less than the booking record says is due for that payment; the part counted toward the fee is
+    //    never more than what is paid.
+    let amountDollars = Number(body.amountDollars);
+    let credit = Number(body.credit) > 0 ? Number(body.credit) : null;
+    const em = (body.extraMetadata && typeof body.extraMetadata === 'object') ? { ...body.extraMetadata } : {};
+    if (em.bookOnPay === '1') {
+      const lq = String(body.linkQuery || '').replace(/^\?/, '');
+      const signed = !!lq && verifyQuery(lq);
+      const offer = lq ? offerPrice(lq, { category: em.category, tier: em.tier, strollingMinutes: em.dur }) : null;
+      // Shine's own signed-in app making a deposit link (dashboard token): he set the price, so it is trusted as sent.
+      const byShine = tokenValid(body.token);
+      if (signed && !offer && !byShine) { res.status(400).json({ error: 'This booking link is not valid any more. Please text Shine for a new one.' }); return; }
+      if (offer && !byShine) { amountDollars = offer.amount; credit = offer.baseDep; em.price = String(offer.price); }
+      em.trusted = signed || byShine ? '1' : '0';
+      em.expected = String(Math.round(amountDollars * 100));
+    } else if (body.bookingId) {
+      try {
+        const b = (await sbq(`bookings?id=eq.${encodeURIComponent(String(body.bookingId))}&select=fee,payment_amount,deposit_paid,paid_in_full,invoice_data&limit=1`))[0];
+        const total = b ? (Number(b.invoice_data && b.invoice_data.total) || Number(b.fee) || 0) : 0;
+        if (b && total) {
+          const dep = Number(b.invoice_data && b.invoice_data.depositPercent) || 50;
+          const sc = Math.max(0, Math.min(10, Number(b.invoice_data && b.invoice_data.cardSurchargePercent) || 0));
+          const due = body.type === 'deposit' && !b.deposit_paid ? Math.round(total * dep / 100)
+            : (b.invoice_data && b.invoice_data.isFinalBalance) ? total : Math.max(0, total - (Number(b.payment_amount) || 0));
+          const claimedDue = credit || 0;
+          const tip = body.type === 'deposit' ? 0 : Math.max(0, Math.min(due || claimedDue, Math.round(amountDollars / (1 + sc / 100)) - claimedDue));
+          const useDue = Math.max(due, claimedDue);                   // a hand-made invoice may ask for more; never less
+          const plain = useDue + tip;
+          const serverAmount = sc ? Math.round(plain + plain * sc / 100) : plain;
+          if (useDue > 0) { amountDollars = serverAmount; credit = useDue; }
+        }
+      } catch (e) { console.error('invoice amount check', e.message); }
     }
-
-    const amountDollars = Number(body.amountDollars);
+    if (credit && amountDollars && credit > amountDollars) credit = amountDollars;
     if (!amountDollars || amountDollars <= 0) { res.status(400).json({ error: 'A positive amount is required.' }); return; }
 
     const type  = body.type === 'full' ? 'full' : 'deposit';
@@ -322,10 +240,7 @@ export default async function handler(req, res) {
       bookingId: body.bookingId || '',
       clientId: body.clientId || '',
       type,
-      extraMetadata: {
-        ...((body.extraMetadata && typeof body.extraMetadata === 'object') ? body.extraMetadata : {}),
-        credit: Number(body.credit) > 0 ? Number(body.credit) : undefined
-      },
+      extraMetadata: { ...em, credit: credit || undefined },
       successUrl: body.successUrl || `${APP_BASE}/payment-success.html`,
       cancelUrl: body.cancelUrl || `${APP_BASE}/payment-success.html?canceled=1`
     });

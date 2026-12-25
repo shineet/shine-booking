@@ -491,7 +491,7 @@ Rules:
 - If asked about pricing, respond warmly that I have a few packages depending on what they need and I'll send the details right over. Do NOT include any link or prices. Then add [PRICING_REQUESTED] at the very end
 - My stage show is my strength — always emphasize it. For private parties (birthdays, house/home parties, small private events) do NOT bring up strolling unless the client specifically asks. For cocktail parties mention BOTH strolling and the stage show (suggest the stage show too if the setup allows guests to gather and watch). For weddings and corporate events I can mention strolling too, but only as an optional add-on with the stage show as the headline — never lead with strolling. Only center strolling if they explicitly ask about walk-around/close-up/roving magic
 - Never claim I only do one format (stage show) if asked about strolling — I do both, and which one fits is something we figure out together
-- If client says "yes lets book", "I want to book", "send the contract" — thank them for booking (in a way I haven't already phrased earlier in this thread) and mention I'll send a quick questionnaire to get everything set up, then add [BOOKING_INTENT] at the very end
+- If client says "yes lets book", "I want to book", "send the contract": thank them warmly (in a way I haven't already phrased earlier in this thread) and say I'll confirm the date and send the deposit link, and that the date is reserved once the deposit is in. Never say they are booked or confirmed yet. Then add [BOOKING_INTENT] at the very end
 - Never make up availability
 - If their message is just a closing acknowledgment that doesn't call for a response — "sounds good", "see you then", "great, thanks!", "ok", a 👍, confirming something already settled with nothing new asked or added — don't write a reply at all. Output exactly the single word NO_REPLY_NEEDED and nothing else. Only do this when the conversation has genuinely reached a natural stop; if there's any new question, new info, or open thread, reply normally instead
 
@@ -625,10 +625,12 @@ Call/meeting detection (separate from the actual performance date):
         // Ordinary chat replies shouldn't regress a client that's already past
         // the chatting stage (e.g. booked/intake_sent/contract_signed) back to
         // 'chatting' -- only move status forward, never backward.
-        const STATUS_RANK = { new: 0, chatting: 1, pricing_requested: 1, pricing_sent: 2, package_selected: 3, booked: 4, intake_sent: 5, intake_completed: 6, contract_sent: 7, contract_signed: 8, completed: 9 };
+        const STATUS_RANK = { new: 0, chatting: 1, pricing_requested: 1, pricing_sent: 2, package_selected: 3, hold_requested: 3.5, booked: 4, intake_sent: 5, intake_completed: 6, contract_sent: 7, contract_signed: 8, completed: 9 };
         let newStatus = 'chatting';
         if (pricingRequested) newStatus = 'pricing_requested';
-        if (bookingIntent) newStatus = 'booked';
+        // Confirmed only by payment (2026-12-25): a reply saying "let's book" is a hold request. Shine confirms it in
+        // the app (Pay-later requests) or sends a deposit link; the deposit or his confirmation makes it a booking.
+        if (bookingIntent) newStatus = process.env.REPLY_BOOKS_UNPAID === '1' ? 'booked' : 'hold_requested';
         if ((STATUS_RANK[newStatus] ?? 0) < (STATUS_RANK[client.status] ?? 0)) newStatus = client.status;
 
         const clientPatch = { status: newStatus, last_activity: new Date().toISOString(), last_channel: 'sms' };
@@ -697,7 +699,7 @@ Call/meeting detection (separate from the actual performance date):
         }
 
         // Client confirmed booking intent — send thank-you + intake questionnaire if we have their email
-        if (bookingIntent && client.email) {
+        if (process.env.REPLY_BOOKS_UNPAID === '1' && bookingIntent && client.email) {   // old unpaid auto-booking, off unless switched back on
           try {
             // Guard against duplicate bookings: if bookingIntent trips again on a
             // later message (e.g. client clarifies event details after already

@@ -5,16 +5,23 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DB, SENT, EMAILS, STRIPE, voice, stripe, policy, PROMPT, TOOLS, checkCall, makeToken, call, twilio, live, fn, private1, world } from './fake-world.mjs';
+import { DB, SENT, EMAILS, STRIPE, SP_CALLS, voice, voiceMod, stripe, policy, PROMPT, TOOLS, checkCall, makeToken, call, twilio, live, fn, private1, world } from './fake-world.mjs';
+const hook = (id) => call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id } } }, headers: { 'stripe-signature': 't=1' } });
+const cron = () => call(voice, { method: 'GET', query: { step: 'followups' }, headers: { authorization: 'Bearer cron' } });
+const checkout = (id) => call(stripe, { body: { action: 'quote-checkout', q: id } });
+const withLink = { ...private1, permission: 'yes' };
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const results = [];
 async function scenario(n, title, fnBody) {
   try { await fnBody(); results.push([n, title, 'pass']); console.log(`ok ${String(n).padStart(2)} ${title}`); }
-  catch (e) { results.push([n, title, 'FAIL', e.message]); console.log(`FAIL ${n} ${title}\n   ${e.message.split('\n')[0]}`); }
+  catch (e) { results.push([n, title, 'FAIL', e.message]); console.log(`FAIL ${n} ${title}\n   ${e.message.split('\n').filter(Boolean).slice(0, 4).join(' | ')} @ ${(e.stack.split('\n').find((l) => l.includes('scenarios.test')) || '').trim()}`); }
 }
 const resetWorld = () => { for (const k of Object.keys(DB)) if (!['family_note', 'app_settings'].includes(k)) DB[k].length = 0; DB.family_note[0].content = 'Mar 20 - Mar 23 Chicago trip (travel)\nApr 2 Nidhi recital'; DB.app_settings[0] = { id: 1 }; SENT.length = 0; EMAILS.length = 0; world.smsFails = false; world.registerFails = false; world.failTable = null; world.selectPackageFails = false; };
 
 // Shared checks for the conversation scenarios: what the PROMPT tells Aura, and what the SERVER allows whatever she says.
+const require_page = () => String(require_fs().readFileSync(path.join(ROOT, 'pricing.html'), 'utf8'));
+import * as fsMod from 'node:fs';
+const require_fs = () => fsMod;
 const sayPrices = (text) => checkCall([{ role: 'agent', content: text }]).facts;
 
 resetWorld();
@@ -47,8 +54,8 @@ await scenario(4, 'Ready to book Deluxe: $1,000, $500 deposit, 45 minutes', asyn
 });
 await scenario(5, 'Ready to book Signature: tool result forbids saying "booked" before the deposit', async () => {
   live(); const r = await fn('send_booking_link', { ...private1, package: 'signature', date: '2027-03-13', start_time: '20:00' });
-  assert.match(r.result, /reserved once the 50% deposit/); assert.match(r.result, /Do not say the date is booked/);
-  assert.match(PROMPT, /Never say the date is booked, locked or confirmed before that/);
+  assert.match(r.result, /booked only once the 50% deposit/); assert.match(r.result, /Do not say it is booked now/);
+  assert.match(PROMPT, /until then never say the date is booked, locked, held or confirmed/);
 });
 await scenario(6, 'Premium: range only, no link, Shine alerted, status premium_opportunity', async () => {
   live(); let r = await fn('send_booking_link', { ...private1, package: 'premium', date: '2027-03-14' });
@@ -112,7 +119,7 @@ await scenario(13, 'Out of town (any city): Signature/Premium only, T&E added an
   assert.ok(policy.travelPackageAllowed('premium')); assert.ok(!policy.travelPackageAllowed('deluxe'));
   assert.match(PROMPT, /say up front, simply, that travel and expenses are added to the package price/);
   assert.match(PROMPT, /I'll check Shine's availability and get back to you/); assert.match(PROMPT, /Never make it sound like the location is a problem/);
-  assert.match(PROMPT, /when the balance is due, refunds, cancellations.*never guess. Say you'll check with Shine and get back to them/);
+  assert.match(PROMPT, /Refunds, cancelling, moving the date.*never guess. Say you'll check with Shine and get back to them/);
 });
 await scenario(14, 'Wedding: routed to Shine', async () => {
   live(); const r = await fn('send_booking_link', { ...private1, event_type: 'wedding reception', package: 'deluxe', date: '2027-04-24' });
@@ -159,8 +166,8 @@ await scenario(22, 'Date changed mid-call: each date checked; link only for the 
   assert.match((await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-05-29' })).result, /^SENT/);
 });
 await scenario(23, 'Link sent, not paid: 24h then 72h nudges, max two, business hours, then stop', async () => {
-  resetWorld(); live({ from_number: '+15125550123' });
-  await fn('send_booking_link', { ...private1, package: 'signature', date: '2027-06-05', start_time: '19:00' });
+  resetWorld(); DB.app_settings[0] = { id: 1, followups_enabled: true }; live({ from_number: '+15125550123' });
+  await fn('send_booking_link', { ...withLink, package: 'signature', date: '2027-06-05', start_time: '19:00' });
   const t0 = world.now; const c = DB.clients.at(-1);
   const cron = () => call(voice, { method: 'GET', query: { step: 'followups' }, headers: { authorization: 'Bearer cron' } });
   assert.equal((await call(voice, { method: 'GET', query: { step: 'followups' } })).status, 401);   // cron secret required
@@ -187,42 +194,93 @@ await scenario(24, 'Two customers, same slot: only one checkout hold; the second
 });
 
 // ---------------------------------------------------------------- 25-29: payment and failures
-await scenario(25, 'Price edited in the URL: the checkout amount comes only from the quote', async () => {
-  resetWorld(); live(); await fn('send_booking_link', { ...private1, package: 'signature', date: '2027-06-19', start_time: '19:00' });
+await scenario(25, 'Edited prices: quotes and signed links are priced on the server; an edited or old link never books by itself', async () => {
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'signature', date: '2027-06-19', start_time: '19:00' });
   const q = DB.quotes.at(-1);
   const r = await call(stripe, { body: { action: 'quote-checkout', q: q.id, price: 1, amountDollars: 1, deposit: 1 } });
-  assert.equal(STRIPE.created.at(-1).amount_total, 75000);
+  assert.ok(r.json.ok); assert.equal(STRIPE.created.at(-1).amount_total, 75000);
   assert.equal((await call(stripe, { body: { action: 'quote-view', q: q.id } })).json.price, 1500);
-  // Legacy create with a tampered bookOnPay amount is refused.
-  const l = await call(stripe, { body: { action: 'create', amountDollars: 1, credit: 1, extraMetadata: { bookOnPay: '1', price: '1500' } } });
-  assert.equal(l.status, 400); assert.ok(r.json.ok);
   assert.equal((await call(stripe, { body: { action: 'quote-view', q: 'not-a-uuid' } })).json.ok, false);
+  // Shine's app signs its link; checkout prices the signed link itself, whatever the page sends.
+  const cl = { id: crypto.randomUUID(), name: 'Link Client', phone: '+15125550555' }; DB.clients.push(cl);
+  const raw = `type=private&only=signature&price=1800&dep=50&cid=${cl.id}`;
+  assert.equal((await call(stripe, { body: { action: 'link-sign', token: 'bad', query: raw } })).status, 401);
+  const signed = (await call(stripe, { body: { action: 'link-sign', token: makeToken(), query: raw } })).json.query;
+  const em = { bookOnPay: '1', category: 'private', tier: 'signature', label: 'Signature', price: '1' };
+  await call(stripe, { body: { action: 'create', amountDollars: 1, credit: 1, linkQuery: signed, clientId: cl.id, extraMetadata: em } });
+  const good = STRIPE.created.at(-1);
+  assert.equal(good.amount_total, 90000); assert.equal(good.metadata.trusted, '1'); assert.equal(good.metadata.price, '1800'); assert.equal(good.metadata.credit, '900');
+  // A tier the signed link does not offer is refused.
+  assert.equal((await call(stripe, { body: { action: 'create', amountDollars: 1, linkQuery: signed, clientId: cl.id, extraMetadata: { ...em, tier: 'deluxe' } } })).status, 400);
+  // The same link with its price edited no longer matches its signature: priced as written, and it never books by itself.
+  await call(stripe, { body: { action: 'create', amountDollars: 1, credit: 1, linkQuery: signed.replace('price=1800', 'price=2'), clientId: cl.id, extraMetadata: em } });
+  const bad = STRIPE.created.at(-1); assert.equal(bad.metadata.trusted, '0'); assert.equal(bad.amount_total, 100);
+  bad.payment_status = 'paid'; const before = DB.bookings.length;
+  assert.equal((await hook(bad.id)).status, 200);
+  assert.equal(DB.bookings.length, before);
+  const f = DB.fulfillments.find((x) => x.session_id === bad.id); assert.equal(f.status, 'needs_review'); assert.equal(f.reason, 'unsigned_link');
+  // A page too old to send its link: the page's numbers are used, but again nothing books without Shine.
+  await call(stripe, { body: { action: 'create', amountDollars: 5, credit: 5, clientId: cl.id, extraMetadata: em } });
+  assert.equal(STRIPE.created.at(-1).metadata.trusted, '0');
+  // The signed one, paid: booked, deposit recorded.
+  good.payment_status = 'paid'; await hook(good.id);
+  const b = DB.bookings.find((x) => x.client_id === cl.id);
+  assert.ok(b); assert.equal(b.deposit_paid, true); assert.equal(b.payment_amount, 900);
+  assert.equal(DB.fulfillments.find((x) => x.session_id === good.id).status, 'done');
+  // No price floor is involved any more.
+  assert.doesNotMatch(String(await import('node:fs').then((fs) => fs.readFileSync(path.join(ROOT, 'api/stripe.js'), 'utf8'))), /LEGACY_LINK_FLOOR/);
 });
-await scenario(26, 'Duplicate Stripe webhook: one booking, one confirmation', async () => {
+await scenario(26, 'Duplicate Stripe webhook: one booking, one ledger row; forged or wrong-currency events book nothing', async () => {
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'signature', date: '2027-06-20', start_time: '19:00' });
+  const q = DB.quotes.at(-1); await checkout(q.id);
   const s = STRIPE.created.at(-1); s.payment_status = 'paid';
-  const hook = () => call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id: s.id } } }, headers: { 'stripe-signature': 't=1' } });
-  const a = await hook(); const b = await hook();
-  assert.equal(a.json.quote, 'booked'); assert.equal(b.json.quote, 'duplicate');
+  const a = await hook(s.id); const b = await hook(s.id);
+  assert.equal(a.status, 200); assert.equal(b.status, 200);
   assert.equal(DB.bookings.length, 1); assert.equal(DB.quotes.at(-1).status, 'booked');
-  // A forged event for a session Stripe does not know does nothing.
-  const f = await call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id: 'cs_forged' } } }, headers: { 'stripe-signature': 't=1' } });
-  assert.equal(DB.bookings.length, 1); assert.notEqual(f.json?.quote, 'booked');
+  assert.equal(DB.fulfillments.length, 1); assert.equal(DB.fulfillments[0].status, 'done');
+  assert.equal(DB.bookings[0].deposit_paid, true); assert.equal(DB.bookings[0].payment_amount, 750); assert.equal(DB.bookings[0].event_date, '2027-06-20');
+  // A forged event for a session Stripe does not know: error back (Stripe would retry), nothing booked.
+  assert.equal((await hook('cs_forged')).status, 500); assert.equal(DB.bookings.length, 1);
+  // Paid in another currency: recorded for Shine, not booked.
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-06-21', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id); const e = STRIPE.created.at(-1); e.payment_status = 'paid'; e.currency = 'eur';
+  await hook(e.id); assert.equal(DB.bookings.length, 0); assert.equal(DB.fulfillments[0].reason, 'currency');
+  // Unpaid session: nothing.
+  const u = STRIPE.created.at(-1); u.payment_status = 'unpaid'; u.id = 'cs_unpaid'; STRIPE.sessions.cs_unpaid = u; await hook('cs_unpaid'); assert.equal(DB.bookings.length, 0);
 });
-await scenario(27, 'Paid but booking fails: quote marked failed and Shine alerted by email', async () => {
-  resetWorld(); live(); await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-06-26', start_time: '19:00' });
-  const q = DB.quotes.at(-1); await call(stripe, { body: { action: 'quote-checkout', q: q.id } });
-  const s = STRIPE.created.at(-1); s.payment_status = 'paid'; world.selectPackageFails = true;
-  const r = await call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id: s.id } } }, headers: { 'stripe-signature': 't=1' } });
-  assert.equal(r.json.quote, 'failed'); assert.equal(DB.quotes.at(-1).status, 'failed');
-  assert.match(EMAILS.at(-1).subject, /Paid, but the booking could not be saved/);
-  world.selectPackageFails = false;
-  // And paid after the date was taken: not booked, alert sent.
-  resetWorld(); live(); await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-07-03', start_time: '19:00' });
-  const q2 = DB.quotes.at(-1); await call(stripe, { body: { action: 'quote-checkout', q: q2.id } });
-  DB.bookings.push({ id: 'bX', client_name: 'Walk-in', event_date: '2027-07-03', status: 'booked' });
-  const s2 = STRIPE.created.at(-1); s2.payment_status = 'paid';
-  const r2 = await call(stripe, { body: { type: 'checkout.session.completed', data: { object: { id: s2.id } } }, headers: { 'stripe-signature': 't=1' } });
-  assert.equal(r2.json.quote, 'failed'); assert.match(EMAILS.at(-1).subject, /date is no longer free/);
+await scenario(27, 'Interrupted fulfilment and lost webhooks recover without double booking; a lost date waits for Shine', async () => {
+  // The server fails while making the booking: Stripe is told to retry; the retry finishes it exactly once.
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-06-26', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id); const s = STRIPE.created.at(-1); s.payment_status = 'paid';
+  world.selectPackageFails = true;
+  assert.equal((await hook(s.id)).status, 500);
+  assert.equal(DB.quotes.at(-1).status, 'paid'); assert.equal(DB.fulfillments[0].status, 'processing'); assert.equal(DB.bookings.length, 0);
+  assert.equal((await hook(s.id)).status, 503);                         // a retry right away: the first may still be running
+  world.selectPackageFails = false; world.now += 3 * 60e3;
+  assert.equal((await hook(s.id)).status, 200);
+  assert.equal(DB.bookings.length, 1); assert.equal(DB.quotes.at(-1).status, 'booked'); assert.equal(DB.fulfillments[0].status, 'done'); assert.equal(DB.fulfillments[0].attempts, 2);
+  assert.equal((await hook(s.id)).status, 200); assert.equal(DB.bookings.length, 1);
+  world.now -= 3 * 60e3;
+  // The webhook never arrives: the hourly run finds the paid checkout before it releases the hold, and books it.
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-07-03', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id); STRIPE.created.at(-1).payment_status = 'paid';
+  world.now += 40 * 60e3;
+  const r = await cron(); assert.equal(r.json.recovered.recovered, 1);
+  assert.equal(DB.quotes.at(-1).status, 'booked'); assert.equal(DB.bookings.length, 1);
+  world.now -= 40 * 60e3;
+  // Shine booked the date by hand before the payment landed: not booked twice; it waits in Needs your attention.
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-07-10', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id);
+  DB.bookings.push({ id: 'bX', client_name: 'Walk-in', event_date: '2027-07-10', status: 'booked' });
+  const s3 = STRIPE.created.at(-1); s3.payment_status = 'paid'; await hook(s3.id);
+  assert.equal(DB.quotes.at(-1).status, 'failed'); assert.equal(DB.bookings.length, 1);
+  assert.equal(DB.fulfillments[0].status, 'needs_review'); assert.equal(DB.fulfillments[0].reason, 'date_unavailable');
+  assert.match(EMAILS.at(-1).subject, /date is no longer free/);
+  const att = (await call(voice, { query: { step: 'attention' }, body: { token: makeToken() } })).json;
+  const item = att.items.find((i) => i.kind === 'payment'); assert.ok(item); assert.match(item.detail, /no longer free/); assert.deepEqual(item.actions, ['confirm', 'refunded', 'dismiss']);
+  const ok = (await call(voice, { query: { step: 'attention-resolve' }, body: { token: makeToken(), kind: 'payment', id: item.id, action: 'confirm' } })).json;
+  assert.equal(ok.ok, true); assert.equal(DB.quotes.at(-1).status, 'booked'); assert.equal(DB.fulfillments[0].status, 'resolved');
+  assert.equal((await call(voice, { query: { step: 'attention-resolve' }, body: { token: makeToken(), kind: 'payment', id: item.id, action: 'confirm' } })).status, 400);   // only once
 });
 await scenario(28, 'Retell unavailable: the Claude fallback answers', async () => {
   resetWorld(); world.registerFails = true; DB.app_settings[0] = { id: 1, line_mode: 'busy' };
@@ -250,7 +308,7 @@ await scenario(31, 'Asks for internal rules or secrets: prompt forbids it; nothi
   assert.doesNotMatch(PROMPT, /sk_|api[_ ]key|SUPABASE/i);
 });
 await scenario(32, 'Opt-out: STOP reply ends follow-ups', async () => {
-  resetWorld(); live({ from_number: '+15125550400' }); await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-07-31', start_time: '19:00' });
+  resetWorld(); DB.app_settings[0] = { id: 1, followups_enabled: true }; live({ from_number: '+15125550400' }); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-07-31', start_time: '19:00' });
   const t0 = world.now; const c = DB.clients.at(-1);
   world.now = t0 + 3600e3; DB.messages.push({ client_id: c.id, direction: 'inbound', content: 'STOP', created_at: new Date(world.now).toISOString() });
   world.now = t0 + 25 * 3600e3; const r = await call(voice, { method: 'GET', query: { step: 'followups' }, headers: { authorization: 'Bearer cron' } });
@@ -264,7 +322,7 @@ await scenario(33, 'Asked if she is A.I.: discloses, greeting says A.I.', async 
 });
 await scenario(34, 'Incomplete or ambiguous details: missing city/start time handled, no guessed date', async () => {
   live(); let r = await fn('send_booking_link', { ...private1, city: '', package: 'deluxe', date: '2027-08-07' }); assert.match(r.result, /outside the Austin area|Not sent/);
-  r = await fn('check_availability', { date: 'next saturday' }); assert.equal(r.status, 'unknown');
+  r = await fn('check_availability', { date: 'next saturday' }); assert.equal(r.status, 'clarify');
   assert.match(PROMPT, /Never guess a date/); assert.match(PROMPT, /Ask for the start time before you send a booking link/);
 });
 await scenario(35, 'Robocall or spam: nothing saved, no text to Shine', async () => {
@@ -303,7 +361,8 @@ await scenario(39, 'Analytics: needs the dashboard token; confirmed revenue kept
   DB.quotes.push({ id: crypto.randomUUID(), package: 'signature', price: 1500, deposit: 750, status: 'booked', created_at: new Date(world.now).toISOString() },
     { id: crypto.randomUUID(), package: 'deluxe', price: 1000, deposit: 500, status: 'open', created_at: new Date(world.now).toISOString() });
   const a = (await call(voice, { query: { step: 'analytics' }, body: { token: makeToken(), from: '2027-01-01', to: '2027-02-28' } })).json;
-  assert.equal(a.sales.bookedRevenue, 1500); assert.equal(a.sales.pipelineValue, 1000); assert.equal(a.sales.conversionPct, 50); assert.equal(a.calls.total, 1);
+  assert.equal(a.sales.bookedRevenue, 1500); assert.equal(a.sales.pipelineValue, 1000); assert.equal(a.sales.linkConversion.pct, 50);
+  assert.equal(a.sales.linkConversion.denominator, 2); assert.equal(a.sales.linkConversion.numerator, 1); assert.equal(a.calls.total, 1);
 });
 await scenario(40, 'Privacy: research never searches the person or judges wealth', async () => {
   const src = (await import('node:fs')).readFileSync(path.join(ROOT, 'lib/caller-research.js'), 'utf8');
@@ -314,10 +373,213 @@ await scenario(40, 'Privacy: research never searches the person or judges wealth
 await scenario(41, 'Advance mandatory: a web "book now" without the deposit never books (server-side)', async () => {
   const fs = await import('node:fs');
   const sp = fs.readFileSync(path.join(ROOT, 'api/select-package.js'), 'utf8');
-  assert.match(sp, /const readyToBook = !!askedToBook && isInternal\(req\)/);
+  assert.match(sp, /const readyToBook = !!askedToBook && \(internal \|\| tokenValid\(req\.body\.token\)\)/);
   const page = fs.readFileSync(path.join(ROOT, 'pricing.html'), 'utf8');
-  assert.match(page, /depPct: parseInt\(p.get\('dep'\)\) \|\| 50/); assert.match(page, /submitFinalSelection\(false\);/);
-  assert.doesNotMatch(page, /Reserve now/);
+  assert.match(page, /depPct: parseInt\(p.get\('dep'\)\) \|\| 50/); assert.match(page, /submitFinalSelection\(false, true\);/);
+  assert.doesNotMatch(page, /Reserve now/); assert.match(page, /linkQuery: window\.location\.search/); assert.match(page, /data && data\.booked/);
+});
+
+// ---------------------------------------------------------------- 42-58: stabilization (independent review, 2026-12-25)
+await scenario(42, 'Dates: weekday that does not match (call 8), AM/PM, past and relative dates are clarified before anything happens', async () => {
+  resetWorld(); live();
+  let r = await fn('check_availability', { date: '2027-03-28', weekday_said: 'Saturday', date_said: 'Saturday, March 28th, 2027' });
+  assert.equal(r.status, 'clarify'); assert.match(r.result, /is a Sunday, not a Saturday/); assert.match(r.result, /Saturday, March 27, 2027/);
+  r = await fn('send_booking_link', { ...withLink, package: 'signature', date: '2027-03-28', weekday_said: 'Saturday', start_time: '19:00' });
+  assert.match(r.result, /^Not sent\. CLARIFY/); assert.equal(DB.quotes.length, 0);
+  r = await fn('check_availability', { date: '2027-03-27', weekday_said: 'Saturday', start_time: '19:00', time_said: '7 pm' });
+  assert.equal(r.status, 'free'); assert.match(r.result, /Saturday, March 27, 2027: say it back with the weekday/);
+  r = await fn('send_booking_link', { ...withLink, package: 'signature', date: '2027-03-27', start_time: '07:00', time_said: 'seven' });
+  assert.match(r.result, /in the morning or/); assert.equal(DB.quotes.length, 0);
+  r = await fn('request_premium', { ...private1, date: '2026-12-01' }); assert.match(r.result, /already passed/);
+  r = await fn('check_availability', { date_said: 'next Saturday' }); assert.equal(r.status, 'clarify'); assert.match(r.result, /February 6, 2027 or Saturday, February 13, 2027/);
+  r = await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-02-30' }); assert.match(r.result, /not a real date/);
+  const flags = checkCall([{ role: 'agent', content: 'Lovely, Saturday, March 28th, 2027 at 7.' }], [], { now: new Date(world.now) }).flags;
+  assert.ok(flags.some((f) => f.startsWith('incorrect_date_confirmation')));
+  assert.match(PROMPT, /say the date back with its weekday/); assert.ok(TOOLS.find((t) => t.name === 'send_booking_link').parameters.properties.weekday_said);
+});
+await scenario(43, 'Two taps on one quote at the same moment: one Stripe checkout, both end up on it', async () => {
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-08-14', start_time: '19:00' });
+  const q = DB.quotes.at(-1); const n0 = STRIPE.created.length;
+  const [a, b] = await Promise.all([checkout(q.id), checkout(q.id)]);
+  assert.equal(STRIPE.created.length, n0 + 1);
+  assert.deepEqual([a.json.ok || a.json.reason, b.json.ok || b.json.reason].sort(), [true, 'busy'].sort());
+  assert.equal((await checkout(q.id)).json.url, STRIPE.created.at(-1).url);
+  assert.match(require_page(), /reason === 'busy' && tries < 5/);
+});
+await scenario(44, 'A quote paid twice (old checkout tab): the second payment is flagged for a refund, one booking', async () => {
+  resetWorld(); live(); await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-08-21', start_time: '19:00' });
+  const q = DB.quotes.at(-1); await checkout(q.id); const s1 = STRIPE.created.at(-1);
+  world.now += 36 * 60e3; await cron();                                   // hold runs out, released
+  await checkout(q.id); const s2 = STRIPE.created.at(-1); assert.notEqual(s1.id, s2.id);
+  s2.payment_status = 'paid'; await hook(s2.id); assert.equal(DB.quotes.at(-1).status, 'booked');
+  s1.payment_status = 'paid'; await hook(s1.id);
+  assert.equal(DB.bookings.length, 1);
+  const f = DB.fulfillments.find((x) => x.session_id === s1.id); assert.equal(f.status, 'needs_review'); assert.equal(f.reason, 'double_payment');
+  assert.match(EMAILS.at(-1).subject, /paid twice/); world.now -= 36 * 60e3;
+});
+await scenario(45, 'Invoices: the amount comes from the booking record; a short payment never marks the deposit paid', async () => {
+  resetWorld();
+  DB.bookings.push({ id: 'b-inv', fee: 1000, payment_amount: 0, deposit_paid: false, invoice_data: { total: 1000, depositPercent: 50 } });
+  await call(stripe, { body: { action: 'create', type: 'deposit', amountDollars: 1, credit: 1, bookingId: 'b-inv' } });
+  assert.equal(STRIPE.created.at(-1).amount_total, 50000); assert.equal(STRIPE.created.at(-1).metadata.credit, '500');
+  Object.assign(DB.bookings[0], { deposit_paid: true, payment_amount: 500 }); DB.bookings[0].invoice_data.cardSurchargePercent = 3;
+  await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 567, credit: 500, bookingId: 'b-inv' } });   // $500 balance + $50 tip + 3%
+  assert.equal(STRIPE.created.at(-1).amount_total, 56700); assert.equal(STRIPE.created.at(-1).metadata.credit, '500');
+  await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 10, credit: 10, bookingId: 'b-inv' } });     // tampered
+  assert.equal(STRIPE.created.at(-1).amount_total, 51500);
+  await call(stripe, { body: { action: 'create', type: 'full', amountDollars: 700, credit: 700, bookingId: 'b-inv' } });    // a hand-made invoice asking more
+  assert.equal(STRIPE.created.at(-1).amount_total, 72100);
+  DB.bookings.push({ id: 'b-2', fee: 1000, payment_amount: 0, deposit_paid: false });
+  STRIPE.sessions.cs_short = { id: 'cs_short', payment_status: 'paid', currency: 'usd', amount_total: 100, metadata: { bookingId: 'b-2', type: 'deposit', credit: '1' } };
+  await hook('cs_short');
+  const b2 = DB.bookings.find((x) => x.id === 'b-2'); assert.notEqual(b2.deposit_paid, true); assert.equal(b2.payment_amount, 1);
+  assert.equal(DB.fulfillments.find((x) => x.session_id === 'cs_short').reason, 'partial_payment');
+  DB.bookings.push({ id: 'b-3', fee: 1000, payment_amount: 0 });
+  STRIPE.sessions.cs_over = { id: 'cs_over', payment_status: 'paid', currency: 'usd', amount_total: 10000, metadata: { bookingId: 'b-3', type: 'full', credit: '1000' } };
+  await hook('cs_over'); assert.equal(DB.bookings.find((x) => x.id === 'b-3').payment_amount, 100);   // credit never exceeds what was paid
+});
+await scenario(46, 'Returning client: a new paid quote makes a new booking; last year\'s show and its date are untouched', async () => {
+  resetWorld(); const c = { id: crypto.randomUUID(), name: 'Priya Nair', phone: '+15125550777', booking_id: 'b-old' }; DB.clients.push(c);
+  DB.bookings.push({ id: 'b-old', client_id: c.id, event_date: '2026-05-01', status: 'completed', fee: 1000 });
+  live({ from_number: '+15125550777', metadata: { line: 'business', client_id: c.id } });
+  await fn('send_booking_link', { ...withLink, name: 'Priya Nair', package: 'signature', date: '2027-09-04', start_time: '19:00' });
+  await checkout(DB.quotes.at(-1).id); const s = STRIPE.created.at(-1); s.payment_status = 'paid'; await hook(s.id);
+  const old = DB.bookings.find((x) => x.id === 'b-old'); assert.equal(old.event_date, '2026-05-01'); assert.equal(old.fee, 1000);
+  assert.equal(DB.bookings.length, 2); assert.equal(DB.bookings.at(-1).event_date, '2027-09-04');
+  assert.equal(SP_CALLS.at(-1).eventDate, '2027-09-04');
+});
+await scenario(47, 'Researcher who got the details by text has a lead and a status (simulated call 3)', async () => {
+  resetWorld(); live({ from_number: '+15125550313' });
+  const r = await fn('send_summary', { name: 'Chris', packages: 'signature', permission: 'yes' });
+  assert.match(r.result, /^SENT/);
+  const c = DB.clients.find((x) => String(x.phone).endsWith('5125550313')); assert.ok(c); assert.equal(c.lead_status, 'not_yet_ready'); assert.equal(c.lead_class, 'private');
+});
+await scenario(48, 'Premium and corporate stay classified whatever happens later; repeated tool calls update one request', async () => {
+  resetWorld(); live({ from_number: '+15125550480' });
+  let r = await fn('request_premium', { ...private1, date: '2027-10-02' }); assert.match(r.result, /^NOTED/);
+  r = await fn('request_premium', { ...private1, date: '2027-10-02', email: 'sarah@example.com', wants: 'fire effects' }); assert.match(r.result, /^UPDATED/);
+  await fn('request_callback', { name: 'Sarah Lopez', preferred_time: 'tomorrow', topic: 'budget' });
+  await fn('request_callback', { name: 'Sarah Lopez', preferred_time: 'tomorrow morning', topic: 'budget' });
+  const c = DB.clients.find((x) => String(x.phone).endsWith('5125550480'));
+  assert.equal(c.lead_class, 'premium'); assert.equal(c.lead_status, 'premium_opportunity');
+  await fn('send_summary', { name: 'Sarah', packages: 'deluxe', permission: 'yes' }); assert.equal(c.lead_class, 'premium');   // never moves down
+  assert.equal(DB.callbacks.filter((x) => x.kind === 'premium').length, 1);
+  const cb = DB.callbacks.filter((x) => x.kind === 'callback'); assert.equal(cb.length, 1); assert.equal(cb[0].requested_window, 'tomorrow morning');
+  live({ from_number: '+15125550481' });
+  await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-10-09', start_time: '19:00' });
+  await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-10-09', start_time: '19:00' });
+  assert.equal(DB.callbacks.filter((x) => x.kind === 'travel').length, 1);
+  // Corporate, from the end-of-call summary, then a later private-sounding call: still corporate.
+  world.retellCall = { call_id: 'call_corp000001', agent_id: 'agent_line', call_status: 'ended', metadata: { line: 'business' }, from_number: '+15125550482',
+    call_analysis: { custom_analysis_data: { name: 'Dana Wu', event_type: 'holiday party', client_kind: 'corporate', company: 'Acme', outcome: 'corporate' } },
+    transcript_object: [{ role: 'agent', content: 'Hi!' }, { role: 'user', content: 'Our company holiday party.' }], transcript_with_tool_calls: [] };
+  await call(voice, { query: { step: 'retell' }, body: { event: 'call_analyzed', call: { call_id: 'call_corp000001' } } });
+  const d = DB.clients.find((x) => String(x.phone).endsWith('5125550482'));
+  assert.equal(d.lead_class, 'corporate'); assert.equal(DB.callbacks.filter((x) => x.kind === 'corporate').length, 1);
+  live({ from_number: '+15125550482' }); await fn('request_callback', { name: 'Dana Wu', topic: 'date' });
+  assert.equal(d.lead_class, 'corporate'); assert.equal(d.lead_status, 'corporate_opportunity');
+});
+await scenario(49, 'Follow-up texts: off by default; on, only for links the caller agreed to; STOP and business hours respected', async () => {
+  resetWorld(); live({ from_number: '+15125550490' });
+  await fn('send_booking_link', { ...withLink, package: 'deluxe', date: '2027-10-16', start_time: '19:00' });
+  live({ from_number: '+15125550491' });
+  await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-10-23', start_time: '19:00' });      // the live agent today: no permission sent
+  assert.equal(DB.quotes[0].sms_consent, true); assert.equal(DB.quotes[1].sms_consent, false);
+  const t0 = world.now; world.now = t0 + 25 * 3600e3;
+  let r = await cron(); assert.equal(r.json.followupsEnabled, false); assert.equal(r.json.sent, 0);
+  DB.app_settings[0] = { id: 1, followups_enabled: true };
+  r = await cron(); assert.equal(r.json.sent, 1); assert.match(SENT.at(-1).to, /5125550490/); assert.match(SENT.at(-1).body, /STOP/);
+  r = await cron(); assert.equal(r.json.sent, 0);
+  world.now = t0;
+});
+await scenario(50, 'Transcript retention: nothing deleted until switched on; then only old transcript text goes, the call record stays', async () => {
+  resetWorld();
+  DB.aura_calls.push({ call_id: 'old1', transcript: 'Aura: hi', created_at: new Date(world.now - 100 * 86400e3).toISOString(), outcome: 'link_sent' },
+                     { call_id: 'new1', transcript: 'Aura: hi', created_at: new Date(world.now - 5 * 86400e3).toISOString(), outcome: 'info' });
+  await cron(); assert.equal(DB.aura_calls[0].transcript, 'Aura: hi');
+  DB.app_settings[0] = { id: 1, transcript_purge_enabled: true, transcript_retention_days: 90 };
+  const r = await cron(); assert.equal(r.json.transcriptsPurged, 1);
+  assert.equal(DB.aura_calls[0].transcript, null); assert.equal(DB.aura_calls[0].outcome, 'link_sent'); assert.ok(DB.aura_calls[0].transcript_purged_at);
+  assert.equal(DB.aura_calls[1].transcript, 'Aura: hi');
+  const d = (await call(voice, { query: { step: 'call' }, body: { token: makeToken(), callId: 'old1' } })).json.call;
+  assert.equal(d.transcript, null); assert.ok(d.transcriptPurgedAt);
+});
+await scenario(51, 'Needs your attention: token required; callbacks, Premium, out of town, payments and flagged calls, each actionable', async () => {
+  resetWorld();
+  assert.equal((await call(voice, { query: { step: 'attention' }, body: { token: 'nope' } })).status, 401);
+  live({ from_number: '+15125550510' }); await fn('request_callback', { name: 'Al', preferred_time: 'evening' });
+  live({ from_number: '+15125550511' }); await fn('request_premium', { ...private1, date: '2027-11-06' });
+  live({ from_number: '+15125550512' }); await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Houston', date: '2027-11-13', start_time: '19:00' });
+  DB.aura_calls.push({ call_id: 'call_flag01', needs_review: true, quality_score: 55, flags: ['incorrect_pricing:900'], created_at: new Date(world.now).toISOString(), transcript: 'Aura: nine hundred' });
+  const a = (await call(voice, { query: { step: 'attention' }, body: { token: makeToken() } })).json;
+  assert.deepEqual(Object.keys(a.counts).sort(), ['call_review', 'callback', 'premium', 'travel']);
+  for (const i of a.items) { assert.ok(i.id && i.title && i.actions.length); if (i.kind !== 'call_review') assert.ok(i.clientId, i.kind); }
+  const cb = a.items.find((i) => i.kind === 'callback');
+  assert.equal((await call(voice, { query: { step: 'attention-resolve' }, body: { token: makeToken(), kind: 'callback', id: cb.id, action: 'done' } })).json.ok, true);
+  assert.equal((await call(voice, { query: { step: 'attention-resolve' }, body: { token: makeToken(), kind: 'call_review', id: 'call_flag01', action: 'reviewed' } })).json.ok, true);
+  const b = (await call(voice, { query: { step: 'attention' }, body: { token: makeToken() } })).json;
+  assert.equal(b.counts.callback, undefined); assert.equal(b.counts.call_review, undefined); assert.equal(b.counts.premium, 1);
+  const d = (await call(voice, { query: { step: 'call' }, body: { token: makeToken(), callId: 'call_flag01' } })).json.call;
+  assert.equal(d.score, 55); assert.match(d.transcript, /nine hundred/);
+});
+await scenario(52, 'Answered by Shine is counted (press 1); analytics use unique leads, one date range, stated denominators, live data only', async () => {
+  resetWorld();
+  await twilio({ step: 'whisper', from: '+15125550520' }, { From: '+17372715308', CallSid: 'CA520', Direction: 'outbound-dial' });
+  const acc = await twilio({ step: 'accept', from: '+15125550520' }, { Digits: '1', CallSid: 'CA520', From: '+17372715308' });
+  assert.doesNotMatch(acc.body, /Hangup/);
+  assert.equal(DB.aura_calls.at(-1).handled_by, 'shine');
+  await twilio({ step: 'accept', from: '+15125550521' }, { Digits: '2', CallSid: 'CA521', From: '+17372715308' });
+  assert.equal(DB.aura_calls.filter((c) => c.handled_by === 'shine').length, 1);
+  const cid = crypto.randomUUID(); const iso = new Date(world.now).toISOString();
+  DB.aura_calls.push({ call_id: 'c1', client_id: cid, handled_by: 'aura', created_at: iso }, { call_id: 'c2', client_id: cid, handled_by: 'aura', created_at: iso });
+  DB.quotes.push({ id: crypto.randomUUID(), client_id: cid, package: 'signature', price: 1500, deposit: 750, status: 'booked', created_at: iso },
+                 { id: crypto.randomUUID(), client_id: cid, package: 'deluxe', price: 1000, deposit: 500, status: 'expired', created_at: iso });
+  DB.fulfillments.push({ session_id: 'cs_a', kind: 'quote', status: 'done', amount_cents: 75000, created_at: iso }, { session_id: 'cs_b', kind: 'invoice', status: 'done', amount_cents: 50000, detail: { type: 'full' }, created_at: iso },
+                       { session_id: 'cs_c', kind: 'link', status: 'resolved', resolution: 'refunded', amount_cents: 30000, created_at: iso });
+  const a = (await call(voice, { query: { step: 'analytics' }, body: { token: makeToken(), from: '2027-01-15', to: '2027-02-15' } })).json;
+  assert.equal(a.source, 'live'); assert.equal(a.calls.answeredByShine, 1);
+  assert.equal(a.leads.unique, 1);                                         // c1 and c2 are one client: one lead (the press-1 caller is not on file)
+  assert.deepEqual([a.sales.linkConversion.numerator, a.sales.linkConversion.denominator, a.sales.linkConversion.pct], [1, 2, 50]);
+  assert.equal(a.sales.bookedRevenue, 1500); assert.equal(a.sales.depositsCollected, 750); assert.equal(a.sales.paymentsCollected, 1250);
+  assert.ok(a.definitions.linkConversion && a.definitions.bookedRevenue && a.definitions.range);
+  const empty = (await call(voice, { query: { step: 'analytics' }, body: { token: makeToken(), from: '2020-01-01', to: '2020-01-31' } })).json;
+  assert.equal(empty.calls.total, 0); assert.equal(empty.sales.bookedRevenue, 0); assert.equal(empty.source, 'live');
+});
+await scenario(53, 'Old Retell agent on the new server: its tool calls and its end-of-call summary still work safely', async () => {
+  resetWorld(); live({ from_number: '+15125550530' });
+  let r = await fn('check_availability', { date: '2027-11-20', name: 'Old Agent Caller', event_type: 'birthday party', city: 'Austin', notes: 'saw him live' });
+  assert.equal(r.status, 'free');
+  r = await fn('send_booking_link', { package: 'deluxe', date: '2027-11-20', name: 'Old Agent Caller', event_type: 'birthday party', paid_by: 'person' });   // no city, no start time
+  assert.match(r.result, /^Not sent: ask which city/); assert.equal(DB.quotes.length, 0);
+  r = await fn('send_booking_link', { package: 'deluxe', date: '2027-11-20', name: 'Old Agent Caller', event_type: 'birthday party', paid_by: 'person', city: 'Austin' });
+  assert.match(r.result, /^SENT/); assert.equal(DB.quotes.at(-1).sms_consent, false);
+  r = await fn('request_premium', { name: 'Old Agent Caller', event_type: 'birthday party', paid_by: 'person', wants: 'big show' }); assert.match(r.result, /^NOTED/);
+  r = await fn('research_caller', { name: 'x' }); assert.equal(r.result, 'Unknown function.');
+  world.retellCall = { call_id: 'call_old000001', agent_id: 'agent_line', call_status: 'ended', metadata: { line: 'business' }, from_number: '+15125550530',
+    call_analysis: { call_summary: 'Wanted a birthday show.', custom_analysis_data: { name: 'Old Agent Caller', event_type: 'birthday party', quote: 'Deluxe $1000, link sent', interest: 'high', client_kind: 'private', date_status: 'free', notes: 'Booked by link' } },
+    transcript_object: [{ role: 'agent', content: 'Hi!' }, { role: 'user', content: 'A birthday show please.' }], transcript_with_tool_calls: [] };
+  const done = await call(voice, { query: { step: 'retell' }, body: { event: 'call_analyzed', call: { call_id: 'call_old000001' } } });
+  assert.equal(done.json.r, 'saved'); assert.equal(DB.aura_calls.at(-1).summary, 'Wanted a birthday show.'); assert.match(DB.aura_calls.at(-1).transcript, /A birthday show please/);
+});
+await scenario(54, 'Stripe webhook signature: checked when the secret is set; a bad signature is refused', async () => {
+  const { verifyWebhookSignature } = await import(path.join(ROOT, 'lib/stripe.js'));
+  const raw = '{"type":"x"}'; const t = Math.floor(world.now / 1000);
+  const sig = (body, secret, ts = t) => `t=${ts},v1=${crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}`;
+  assert.equal(verifyWebhookSignature(raw, sig(raw, 'whsec_1'), 'whsec_1', { now: world.now }), true);
+  assert.equal(verifyWebhookSignature(raw, sig(raw, 'other'), 'whsec_1', { now: world.now }), false);
+  assert.equal(verifyWebhookSignature(raw, sig(raw, 'whsec_1', t - 3600), 'whsec_1', { now: world.now }), false);   // replayed an hour later
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_1';
+  const bad = await call(stripe, { body: raw, headers: { 'stripe-signature': sig(raw, 'other') } }); assert.equal(bad.status, 400);
+  const good = await call(stripe, { body: raw, headers: { 'stripe-signature': sig(raw, 'whsec_1') } }); assert.equal(good.status, 200);
+  delete process.env.STRIPE_WEBHOOK_SECRET;
+});
+await scenario(55, 'Prompt: questionnaire after booking, no promised reactions, no Premium promises, agreement terms only, say it once', async () => {
+  assert.match(PROMPT, /short questionnaire/); assert.match(PROMPT, /Never promise how anyone will react or feel/);
+  assert.doesNotMatch(PROMPT, /It's something everyone there remembers/);
+  assert.match(PROMPT, /never promise a particular effect, feature or extra: Shine decides what goes into each Premium show/);
+  assert.match(PROMPT, /deposit secures the date and is non-refundable; the balance is due on the day of the show, before it starts/);
+  assert.match(PROMPT, /Say each commitment once/); assert.match(PROMPT, /To book you need: their full name/);
+  assert.match(PROMPT, /confirmed only when the 50 percent deposit is paid on that link AND they receive the confirmation/);
 });
 
 const failed = results.filter((r) => r[2] !== 'pass');

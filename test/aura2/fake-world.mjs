@@ -16,11 +16,12 @@ Object.assign(process.env, {
 });
 
 // ---------------------------------------------------------------- fake Supabase (enough PostgREST for this code)
-const DB = { clients: [], messages: [], bookings: [], family_note: [{ id: 1, content: '' }], app_settings: [{ id: 1 }], quotes: [], followups: [], callbacks: [], aura_calls: [], stripe_events_seen: [] };
+const DB = { clients: [], messages: [], bookings: [], family_note: [{ id: 1, content: '' }], app_settings: [{ id: 1 }], quotes: [], followups: [], callbacks: [], aura_calls: [], fulfillments: [] };
 const UNIQUE = {
-  quotes: [(r, all) => r.status === 'checkout' && all.some((x) => x !== r && x.status === 'checkout' && x.event_date === r.event_date), (r, all) => r.stripe_session_id && all.some((x) => x !== r && x.stripe_session_id === r.stripe_session_id)],
+  quotes: [(r, all) => ['checkout', 'paid'].includes(r.status) && all.some((x) => x !== r && ['checkout', 'paid'].includes(x.status) && x.event_date === r.event_date), (r, all) => r.stripe_session_id && all.some((x) => x !== r && x.stripe_session_id === r.stripe_session_id)],
   followups: [(r, all) => all.some((x) => x !== r && x.kind === r.kind && (r.quote_id ? x.quote_id === r.quote_id : (!x.quote_id && x.client_id === r.client_id)))],
-  stripe_events_seen: [(r, all) => all.some((x) => x !== r && x.session_id === r.session_id)],
+  fulfillments: [(r, all) => all.some((x) => x !== r && x.session_id === r.session_id)],
+  callbacks: [(r, all) => r.call_id && all.some((x) => x !== r && x.call_id === r.call_id && (x.kind || 'callback') === (r.kind || 'callback'))],
   aura_calls: [(r, all) => all.some((x) => x !== r && x.call_id === r.call_id)],
 };
 let failTable = null;   // simulate an outage of one table
@@ -42,6 +43,7 @@ function pred(col, v) {
     case 'lt': return (x) => x[col] != null && cmp(x[col], val) < 0;
     case 'ilike': { const re = new RegExp(val.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*'), 'i'); return (x) => re.test(String(x[col] ?? '')); }
     case 'not': return r[0] === 'is' ? (x) => x[col] != null : () => true;
+    case 'is': return val === 'null' ? (x) => x[col] == null : (x) => String(x[col]) === val;
     default: return () => true;
   }
 }
@@ -84,7 +86,7 @@ let NOW = Date.parse('2027-02-01T16:00:00Z');   // 10am Austin
 const clock = () => NOW;
 const RealDate = Date;
 globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } };
-const SENT = [], PUSHES = [], EMAILS = [], STRIPE = { sessions: {}, created: [] };
+const SENT = [], PUSHES = [], EMAILS = [], STRIPE = { sessions: {}, created: [], idem: {} };
 let retellCall = null, smsFails = false, registerFails = false, retellCallsSeen = [];
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
@@ -98,10 +100,13 @@ globalThis.fetch = async (url, init = {}) => {
   if (url.includes('api.retellai.com/v2/update-live-call')) return json({});
   if (url.includes('api.stripe.com/v1/checkout/sessions/')) { const id = url.split('/').pop(); return STRIPE.sessions[id] ? json(STRIPE.sessions[id]) : json({ error: { message: 'no such session' } }, 404); }
   if (url.includes('api.stripe.com/v1/checkout/sessions')) {
-    const p = new URLSearchParams(init.body); const id = 'cs_test_' + (STRIPE.created.length + 1);
+    const p = new URLSearchParams(init.body);
+    const idem = init.headers && init.headers['Idempotency-Key'];
+    if (idem && STRIPE.idem[idem]) return json(STRIPE.idem[idem]);   // Stripe: same key, same session
+    const id = 'cs_test_' + (STRIPE.created.length + 1);
     const md = {}; for (const [k, v] of p) { const m = k.match(/^metadata\[(.+)\]$/); if (m) md[m[1]] = v; }
-    const s = { id, url: `https://checkout.stripe.test/${id}`, amount_total: Number(p.get('line_items[0][price_data][unit_amount]')), metadata: md, payment_status: 'unpaid', expires_at: p.get('expires_at') };
-    STRIPE.created.push(s); STRIPE.sessions[id] = s; return json(s);
+    const s = { id, url: `https://checkout.stripe.test/${id}`, amount_total: Number(p.get('line_items[0][price_data][unit_amount]')), currency: p.get('line_items[0][price_data][currency]'), metadata: md, payment_status: 'unpaid', expires_at: p.get('expires_at') };
+    STRIPE.created.push(s); STRIPE.sessions[id] = s; if (idem) STRIPE.idem[idem] = s; return json(s);
   }
   if (url.includes('/api/select-package')) { const b = JSON.parse(init.body); return selectPackage(b); }
   if (url.includes('api.push.apple.com') || url.includes('apns')) { PUSHES.push(url); return json({}); }
@@ -109,13 +114,21 @@ globalThis.fetch = async (url, init = {}) => {
 };
 // Stand-in for select-package called by the webhook: makes the booking row like the real one.
 let selectPackageFails = false;
+// Mirrors the real reuse rule: the client's current booking is reused unless it is finished/cancelled or (for a paid
+// quote, which passes eventDate) on another date.
 async function selectPackage(b) {
   if (selectPackageFails) return new Response('{"error":"boom"}', { status: 500 });
+  SP_CALLS.push(b);
+  const c = DB.clients.find((x) => x.id === b.clientId);
+  const cur = c && c.booking_id && DB.bookings.find((x) => x.id === c.booking_id);
+  const reuse = cur && !['completed', 'cancelled', 'lost'].includes(cur.status) && !(b.eventDate && cur.event_date && cur.event_date !== b.eventDate);
+  if (reuse) { cur.fee = b.price ?? cur.fee; if (!cur.event_date && b.eventDate) cur.event_date = b.eventDate; return new Response('{"ok":true}', { status: 200 }); }
   const id = crypto.randomUUID();
-  DB.bookings.push({ id, client_id: b.clientId, client_name: 'Test', status: 'booked', event_date: null });
-  const c = DB.clients.find((x) => x.id === b.clientId); if (c) c.booking_id = id;
+  DB.bookings.push({ id, client_id: b.clientId, client_name: 'Test', status: 'booked', event_date: b.eventDate || null, fee: b.price ?? null });
+  if (c) c.booking_id = id;
   return new Response('{"ok":true}', { status: 200 });
 }
+const SP_CALLS = [];
 
 const voice = (await import(path.join(ROOT, 'api/voice.js'))).default;
 const voiceMod = await import(path.join(ROOT, 'api/voice.js'));
@@ -146,5 +159,6 @@ function live(extra = {}) { callN++; retellCall = { call_id: `call_scn_${String(
 const fn = async (name, args) => (await call(voice, { query: { step: 'fn' }, body: { name, call: { call_id: retellCall.call_id }, args } })).json;
 const private1 = { name: 'Sarah Lopez', event_type: 'bachelorette party', paid_by: 'person', city: 'Austin', guest_of_honor: 'Megan' };
 
+export { SP_CALLS };
 export { DB, SENT, EMAILS, STRIPE, PUSHES, voice, voiceMod, stripe, policy, PROMPT, TOOLS, checkCall, makeToken, call, twilio, live, fn, private1, clock };
 export const world = { set now(v) { NOW = v; }, get now() { return NOW; }, set smsFails(v) { smsFails = v; }, set registerFails(v) { registerFails = v; }, set failTable(v) { failTable = v; }, set selectPackageFails(v) { selectPackageFails = v; }, get retellCall() { return retellCall; }, set retellCall(v) { retellCall = v; }, retellCallsSeen };

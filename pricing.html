@@ -1090,6 +1090,8 @@
             body: JSON.stringify({
                 action: 'create', type: 'deposit', amountDollars: depAmt,
                 credit: baseDep,
+                // The server prices the deposit from this link (and its signature), not from the numbers above.
+                linkQuery: window.location.search.replace(/^\?/, ''),
                 label: sc ? `Deposit (${params.depPct}%) + ${sc}% card fee — ${pickedLabel}` : `Deposit (${params.depPct}%) — ${pickedLabel}`,
                 description: 'Shine, The Mentalist',
                 clientId: params.clientId || '',
@@ -1175,7 +1177,7 @@
             document.getElementById('book-shine-btn').innerHTML =
                 `Pay Deposit &amp; Book<span class="sub">Pay $${total.toLocaleString()} now${feeNote} to lock in your date</span>`;
             document.getElementById('need-time-btn').innerHTML =
-                `I need more time<span class="sub">Save my choice. Your date is reserved once the deposit is paid.</span>`;
+                `Hold my date, pay later<span class="sub">Shine will confirm, or send a deposit link. Not reserved until then.</span>`;
             // Surcharge mode: offer the fee-free alternatives.
             document.getElementById('pay-alternatives').style.display = sc ? 'block' : 'none';
             document.getElementById('venmo-alt-link').href = 'https://venmo.com/Shine-Thankappan?txn=pay&amount=' + depAmt + '&note=' + encodeURIComponent('Deposit — ' + pickedLabel);
@@ -1202,8 +1204,9 @@
         const btn = document.getElementById('need-time-btn');
         setDecisionButtonsDisabled(true);
         btn.innerHTML = 'One moment...';
-        // Advance is mandatory (2026-12-25): "I need more time" saves their choice; it never books the date.
-        submitFinalSelection(false);
+        // Advance is mandatory (2026-12-25): this asks Shine to hold the date. He confirms it or sends a deposit link;
+        // nothing is booked until then.
+        submitFinalSelection(false, true);
     }
 
     function payDepositAndBook() {
@@ -1218,6 +1221,8 @@
             body: JSON.stringify({
                 action: 'create', type: 'deposit', amountDollars: depAmt,
                 credit: baseDep,
+                // The server prices the deposit from this link (and its signature), not from the numbers above.
+                linkQuery: window.location.search.replace(/^\?/, ''),
                 label: sc ? `Deposit (${params.depPct}%) + ${sc}% card fee — ${pickedLabel}` : `Deposit (${params.depPct}%) — ${pickedLabel}`,
                 description: 'Shine, The Mentalist',
                 clientId: params.clientId || '',
@@ -1245,7 +1250,7 @@
         });
     }
 
-    function submitFinalSelection(readyToBook) {
+    function submitFinalSelection(readyToBook, requestHold) {
         const params = getParams();
         const isStrolling = pickedTier === 'strolling-only' || pickedTier === 'strolling-finale';
 
@@ -1263,6 +1268,7 @@
                 label: pickedLabel,
                 price: pickedPrice,
                 readyToBook: readyToBook,
+                requestHold: !!requestHold,
                 format: isStrolling ? 'strolling' : 'stage',
                 strollingDurationMinutes: isStrolling ? strollingDuration : null
             })
@@ -1271,10 +1277,14 @@
         .then(data => {
             document.getElementById('decision-page').style.display = 'none';
             document.getElementById('success-page').style.display = 'block';
-            if (readyToBook) {
+            if (readyToBook && data && data.booked) {
                 document.getElementById('success-title').textContent = 'Thank you for booking!';
                 document.getElementById('success-text').textContent =
                 `I'm so excited to be part of your event! I've just sent over a quick questionnaire — filling it out helps me personalize the show and get your performance agreement ready. Talk soon!`;
+            } else if (requestHold || readyToBook) {
+                document.getElementById('success-title').textContent = 'Request sent';
+                document.getElementById('success-text').textContent =
+                `I've got your request for the ${pickedLabel}. I'll confirm your date personally, or send you a deposit link to reserve it. Your date is not reserved until then. Talk soon!`;
             } else {
                 document.getElementById('success-title').textContent = "No rush at all";
                 document.getElementById('success-text').textContent =
@@ -1325,7 +1335,8 @@
             closeConfirmModal();
     });
 
-    function payQuote(btn) {
+    function payQuote(btn, tries) {
+        tries = tries || 0;
         fetch('/api/stripe', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'quote-checkout', q: QUOTE_ID, name: capturedName || '', contact: capturedContact || '' })
@@ -1333,6 +1344,8 @@
         .then(function (r) { return r.json(); })
         .then(function (d) {
             if (d && d.ok && d.url) { window.location.href = d.url; return; }
+            // Another tap is still opening the same checkout: wait a moment and pick up that one.
+            if (d && d.reason === 'busy' && tries < 5) { setTimeout(function () { payQuote(btn, tries + 1); }, 1500); return; }
             var why = {
                 date_unavailable: 'Sorry, that date is no longer available. Please text Shine at (737) 271-5308 and he will help you find another.',
                 expired: 'This booking link has expired. Please text Shine at (737) 271-5308 for a fresh one.',

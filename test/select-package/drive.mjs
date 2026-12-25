@@ -24,6 +24,8 @@ process.env.SUPABASE_SECRET_KEY = 'stub-key';
 process.env.RESEND_KEY = 'stub-resend';
 const { internalKey } = await import('../../lib/internal-key.js');
 const IK = { 'x-internal-key': internalKey() };
+process.env.DASHBOARD_PASSWORD = 'pw';
+const { makeToken } = await import('../../lib/dashboard-token.js');
 
 // The client and booking the stub serves. Each scenario rewrites these.
 let CLIENT = null;
@@ -171,6 +173,25 @@ const bookingWrites = () => calls.filter(c => c.url.includes('/rest/v1/bookings'
   check('unpaid "ready to book" from a web page makes no booking', bookingWrites().filter(c => c.method === 'POST').length === 0);
   check('and the client is not marked booked', CLIENT.status !== 'booked', `(status ${CLIENT.status})`);
   check('and no questionnaire goes out', !calls.some(c => JSON.stringify(c.body || '').includes('intake.html')));
+
+  // ---------------------------------------------------------------- scenario 5 (stabilization)
+  // Shine confirming by hand from the signed-in app (a corporate invoice, a hold): the dashboard token books it.
+  calls = [];
+  CLIENT = { id: 'client-5', name: 'Corporate Co', email: 'events@example.com', last_channel: 'email' };
+  BOOKING = null;
+  let out = null;
+  const res2 = () => ({ status() { return this; }, json(o) { out = o; return this; }, setHeader() {}, end() {} });
+  await handler({ method: 'POST', body: { clientId: 'client-5', category: 'corporate', tier: 'signature', label: 'Signature', price: 2500, readyToBook: true, token: makeToken() } }, res2());
+  check('Shine (dashboard token) can still confirm a booking by hand', bookingWrites().filter(c => c.method === 'POST').length === 1 && ['booked', 'intake_sent'].includes(CLIENT.status), JSON.stringify({ posts: bookingWrites().map(c => c.method), status: CLIENT.status }));
+  check('and the answer says it is booked', out && out.booked === true && out.status === 'booked', JSON.stringify(out));
+  calls = []; CLIENT = { id: 'client-6', name: 'Bad Token', email: 'x@example.com', last_channel: 'email' }; BOOKING = null;
+  await handler({ method: 'POST', body: { clientId: 'client-6', category: 'private', tier: 'deluxe', label: 'Deluxe', price: 1000, readyToBook: true, token: 'forged' } }, res2());
+  check('a forged token does not book', bookingWrites().filter(c => c.method === 'POST').length === 0 && out.booked === false);
+  // ---------------------------------------------------------------- scenario 6: hold request (pay later)
+  calls = []; CLIENT = { id: 'client-7', name: 'Hold Me', email: 'h@example.com', last_channel: 'email' }; BOOKING = null;
+  await handler({ method: 'POST', body: { clientId: 'client-7', category: 'private', tier: 'signature', label: 'Signature', price: 1500, requestHold: true } }, res2());
+  check('"hold my date" is a hold request, not a booking', CLIENT.status === 'hold_requested' && bookingWrites().filter(c => c.method === 'POST').length === 0 && out.booked === false);
+  check('and Shine is emailed to confirm it', calls.some(c => /hold the date/.test(JSON.stringify(c.body || ''))));
 
   console.log(`\n${total - fails}/${total} passed`);
   process.exit(fails ? 1 : 0);
