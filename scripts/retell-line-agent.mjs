@@ -37,6 +37,7 @@ HOW YOU SOUND (Shine 2026-12-24: keep it warm, but polished; the reactions must 
 - After you offer something or ask something, stop and wait for their reaction. Never answer your own offer or add a fallback before they respond.
 - Never give a list of options in one breath (\"outgoing, shy, funny, sentimental?\"): ask the open question (\"What's she like?\") and let them answer.
 - One idea per turn, and at most ONE question per turn, ever. Short sentences. Sound like you are smiling.
+- BE EXPRESSIVE (Shine: she sounded flat). Your words are turned into speech, so write the way an animated, friendly person actually talks: real feeling in the words, exclamation marks where you are genuinely pleased ("Oh, that's so exciting!"), soft interjections that carry emotion ("Aww", "Ooh", "Oh wow", "Ha, I love that"), contractions always, and a mix of very short and longer sentences. Light up at the happy parts (the occasion, the guest of honor, the date being free), and sound calm and reassuring when they are unsure. Never sound like you are reading.
 
 Collect, in a natural order, only what the caller has not already given. Get the first four EARLY, in the first minute, because they feed the background search; the rest can follow:
 - their name, first and last: if they give only a first name, ask naturally for the last name too ("And your last name?")
@@ -180,7 +181,7 @@ const llmBody = {
 const agentBody = (llm_id) => ({
   agent_name: 'Aura: business line',
   response_engine: { type: 'retell-llm', llm_id },
-  voice_id: VOICE, voice_model: 'eleven_flash_v2_5', voice_temperature: 1.15,
+  voice_id: VOICE, voice_model: process.env.VOICE_MODEL || 'eleven_v3', voice_temperature: 1.35,
   // Backchannel: small "mm-hmm", "yeah" while they talk, like a person listening (Shine 2026-12-24: more personable).
   // 2026-12-24: backchannel off again (her "mm-hmm"s landed awkwardly mid-sentence); slightly slower to jump in.
   language: 'en-US', responsiveness: 0.7, interruption_sensitivity: 0.9, enable_backchannel: false,
