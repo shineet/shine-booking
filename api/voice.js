@@ -268,7 +268,9 @@ async function registerRetell(from, known) {
   if (!RETELL_KEY || !RETELL_AGENT) return null;
   const now = new Date();
   const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
-  const greeting = `Hi${first ? ` ${first}` : ''}, this is Aura, Shine's assistant. Shine is away at the moment, but I can take your details and have him call you back.${first ? ' What can I help you with?' : ' Who am I speaking with?'}`;
+  const greeting = first
+    ? `Hi ${first}, so nice to hear from you again! This is Aura, Shine's assistant. Shine is away at the moment, but I'd love to help. What can I do for you?`
+    : `Hi, thanks for calling! This is Aura, Shine's assistant. Shine is away at the moment, but I'd love to help and have him call you back. Who am I speaking with?`;
   const knownText = known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '';
   try {
     const c = await retell('POST', '/v2/register-phone-call', {
@@ -431,7 +433,7 @@ async function retellDone(body) {
   // Corporate details have no column of their own: they lead the notes line.
   const extra = [pick('company') && `Company: ${pick('company')}`, pick('venue_type') && `Venue type: ${pick('venue_type')}`,
     pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`,
-    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('quote') && `Quote: ${pick('quote')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
+    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('quote') && `Quote: ${pick('quote')}`, pick('guest_of_honor') && `For: ${pick('guest_of_honor')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
   if (extra) f.notes = [extra, f.notes].filter(Boolean).join(' | ');
   const noDash = (x) => String(x).replace(/\s*[—–]\s*/g, ', ');
   for (const k of Object.keys(f)) f[k] = noDash(f[k]);
