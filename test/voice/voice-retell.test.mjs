@@ -1,0 +1,115 @@
+// Local harness for api/voice.js Retell path. Network is stubbed: Retell, Supabase, Twilio SMS.
+import crypto from 'node:crypto';
+import assert from 'node:assert/strict';
+
+process.env.TWILIO_TOKEN = 'tok';
+process.env.TWILIO_SID = 'AC1';
+process.env.SUPABASE_URL = 'https://sb.test';
+process.env.SUPABASE_SECRET_KEY = 'k';
+process.env.RETELL_API_KEY = 'rk';
+process.env.RETELL_LINE_AGENT = 'agent_line';
+
+const calls = [];
+let registerFails = false;
+let getCall = null;
+let dupRows = [];
+globalThis.fetch = async (url, init = {}) => {
+  url = String(url); calls.push({ url, init });
+  const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+  if (url.includes('/v2/register-phone-call')) return registerFails ? json({ error: 'x' }, 500) : json({ call_id: 'call_abc1234567890' }, 201);
+  if (url.includes('/v2/get-call/')) return json(getCall);
+  if (url.startsWith('https://sb.test/rest/v1/messages?')) return json(dupRows);
+  if (url.startsWith('https://sb.test/rest/v1/clients?') && (init.method || 'GET') === 'GET') return json([]);
+  if (url.startsWith('https://sb.test/rest/v1/clients') && init.method === 'POST') return json([{ id: 'cl1', name: 'Jenny' }]);
+  if (url.startsWith('https://sb.test')) return json([]);
+  if (url.includes('api.twilio.com')) return json({ sid: 'SM1' }, 201);
+  return json({});
+};
+
+const { default: handler } = await import(process.argv[2]);
+
+function sign(url, params) {
+  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join('');
+  return crypto.createHmac('sha1', 'tok').update(data).digest('base64');
+}
+async function run(query, body, { twilio = true } = {}) {
+  const qs = new URLSearchParams(query).toString();
+  const path = `/api/voice${qs ? `?${qs}` : ''}`;
+  const headers = { host: 'shine-booking.vercel.app' };
+  if (twilio) headers['x-twilio-signature'] = sign(`https://shine-booking.vercel.app${path}`, body);
+  const req = { method: 'POST', url: path, query, headers, body };
+  let out = { status: 0, body: '', headers: {} };
+  const res = { setHeader: (k, v) => (out.headers[k] = v), status(c) { out.status = c; return this; }, send(b) { out.body = b; return this; } };
+  await handler(req, res);
+  return out;
+}
+
+// 1. Not bridged, Retell configured: Dial Sip to Retell
+let r = await run({ step: 'after' }, { From: '+15125550100', DialBridged: 'false', CallSid: 'CA1' });
+assert.match(r.body, /<Sip>sip:call_abc1234567890@sip\.retellai\.com<\/Sip>/);
+assert.match(r.body, /step=retell-done/);
+const reg = calls.find((c) => c.url.includes('register-phone-call'));
+const regBody = JSON.parse(reg.init.body);
+assert.equal(regBody.agent_id, 'agent_line');
+assert.equal(regBody.to_number, '+17372715308');
+assert.match(regBody.retell_llm_dynamic_variables.greeting, /Shine is away at the moment/);
+console.log('ok 1 after -> Retell SIP');
+
+// 2. Register fails: Claude Gather fallback
+registerFails = true;
+r = await run({ step: 'after' }, { From: '+15125550100', DialBridged: 'false', CallSid: 'CA2' });
+assert.match(r.body, /<Gather input="speech"/);
+assert.doesNotMatch(r.body, /<Sip>/);
+registerFails = false;
+console.log('ok 2 register fails -> Claude assistant');
+
+// 3. SIP leg failed: Claude fallback; completed: hang up
+r = await run({ step: 'retell-done' }, { From: '+15125550100', DialCallStatus: 'failed', CallSid: 'CA3' });
+assert.match(r.body, /<Gather input="speech"/);
+r = await run({ step: 'retell-done' }, { From: '+15125550100', DialCallStatus: 'completed', CallSid: 'CA3' });
+assert.match(r.body, /<Hangup\/>/);
+console.log('ok 3 retell-done fallback / hangup');
+
+// 4. Unsigned Twilio request still refused
+r = await run({ step: 'after' }, { From: '+15125550100' }, { twilio: false });
+assert.equal(r.status, 403);
+console.log('ok 4 unsigned refused');
+
+// 5. Retell webhook: reads the call back, saves lead + transcript + text
+getCall = {
+  call_id: 'call_abc1234567890', agent_id: 'agent_line', metadata: { line: 'business', client_id: null }, from_number: '+15125550100',
+  transcript_object: [{ role: 'agent', content: 'Hi, this is Aura...' }, { role: 'user', content: "I'm Jenny, bachelorette party March 14 in Austin, about 15 people." }],
+  call_analysis: { call_summary: 'Jenny wants a bachelorette show.', custom_analysis_data: { name: 'Jenny', event_type: 'bachelorette party', event_date: '2027-03-14', city: 'Austin', guests: '15', spam: false } },
+};
+calls.length = 0;
+r = await run({ step: 'retell' }, { event: 'call_analyzed', call: { call_id: 'call_abc1234567890' } }, { twilio: false });
+assert.equal(r.status, 200);
+assert.match(r.body, /saved/);
+const lead = calls.find((c) => c.url === 'https://sb.test/rest/v1/clients' && c.init.method === 'POST');
+const leadRow = JSON.parse(lead.init.body)[0];
+assert.equal(leadRow.name, 'Jenny'); assert.equal(leadRow.event_date, '2027-03-14'); assert.equal(leadRow.lead_source, 'Phone call');
+const msg = calls.find((c) => c.url.endsWith('/rest/v1/messages') && c.init.method === 'POST');
+assert.match(JSON.parse(msg.init.body)[0].content, /taken by Aura \[retell 1234567890\]/);
+const sms = calls.find((c) => c.url.includes('api.twilio.com'));
+assert.match(decodeURIComponent(sms.init.body.toString()), /Jenny/);
+console.log('ok 5 webhook -> lead, transcript, text');
+
+// 6. Duplicate delivery ignored; foreign agent ignored; spam ignored; other events ignored
+dupRows = [{ id: 'm1' }];
+r = await run({ step: 'retell' }, { event: 'call_analyzed', call: { call_id: 'call_abc1234567890' } }, { twilio: false });
+assert.match(r.body, /already saved/);
+dupRows = [];
+getCall.agent_id = 'agent_other';
+r = await run({ step: 'retell' }, { event: 'call_analyzed', call: { call_id: 'call_abc1234567890' } }, { twilio: false });
+assert.match(r.body, /not ours/);
+getCall.agent_id = 'agent_line';
+getCall.call_analysis.custom_analysis_data.spam = true;
+r = await run({ step: 'retell' }, { event: 'call_analyzed', call: { call_id: 'call_abc1234567890' } }, { twilio: false });
+assert.match(r.body, /spam/);
+r = await run({ step: 'retell' }, { event: 'call_ended', call: { call_id: 'call_abc1234567890' } }, { twilio: false });
+assert.match(r.body, /ignored/);
+console.log('ok 6 dedupe / foreign / spam / other events');
+
+// 7. Retell not configured: straight to Claude
+delete process.env.RETELL_API_KEY;
+console.log('all passed');

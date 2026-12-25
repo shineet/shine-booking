@@ -25,11 +25,22 @@ import { claudeText } from '../lib/claude-text.js';
 // Conversation state rides in the action URL (?s=...), compact and capped, so no
 // table or schema change is needed. Every request is checked against Twilio's
 // X-Twilio-Signature before anything runs.
+//
+// 2026-12-24, Retell (Shine: "move it to Retell with Aura's voice"): when he does
+// not take the call, it now goes to Aura on Retell (ElevenLabs "Lily", natural
+// turn-taking) through Dial to SIP URI: register the call, then <Dial><Sip>.
+// The Claude <Gather> assistant above stays as the fallback whenever Retell is
+// not configured, the register fails, or the SIP leg fails. After the call,
+// Retell posts call_analyzed to ?step=retell; the call is then read back from
+// Retell's API with our key (the payload itself is not trusted), and the lead,
+// transcript, text and push are made exactly as before.
 
 const SHINE_CELL = '+16128657681';
 const BUSINESS = '+17372715308';
 const VOICE = 'Polly.Joanna-Neural';
 const MODEL = 'claude-opus-5-5';
+const RETELL_KEY = process.env.RETELL_API_KEY || '';
+const RETELL_AGENT = process.env.RETELL_LINE_AGENT || '';
 const MAX_TURNS = 10;          // caller turns before the assistant wraps up regardless
 const STATE_CAP = 2400;        // chars of encoded state; oldest exchanges dropped past this
 
@@ -238,9 +249,80 @@ function summaryText(st, from) {
   return `Missed business call, the assistant took it: ${bits}.${cb}${f.notes ? ` ${f.notes}` : ''}`;
 }
 
+// ---- Retell (Aura's voice) -------------------------------------------------
+async function retell(method, path, body, ms = 6000) {
+  const r = await fetch(`https://api.retellai.com${path}`, { method, signal: AbortSignal.timeout(ms),
+    headers: { authorization: `Bearer ${RETELL_KEY}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`retell ${r.status} ${t.slice(0, 200)}`);
+  return t ? JSON.parse(t) : {};
+}
+
+// Register the call with Aura's line agent; returns the call id, or null (then the Claude assistant answers).
+async function registerRetell(from, known) {
+  if (!RETELL_KEY || !RETELL_AGENT) return null;
+  const now = new Date();
+  const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
+  const greeting = `Hi${first ? ` ${first}` : ''}, this is Aura, Shine the Mentalist's assistant. Shine is away at the moment, but I can take your details and have him call you back.${first ? ' What can I help you with?' : ' Who am I speaking with?'}`;
+  const knownText = known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '';
+  try {
+    const c = await retell('POST', '/v2/register-phone-call', {
+      agent_id: RETELL_AGENT, from_number: from, to_number: BUSINESS, direction: 'inbound',
+      metadata: { line: 'business', client_id: known?.id || null },
+      retell_llm_dynamic_variables: {
+        greeting, known_client: knownText, caller_number: prettyNumber(from),
+        today: now.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }),
+        weekday: now.toLocaleDateString('en-US', { timeZone: 'America/Chicago', weekday: 'long' }),
+      },
+    }, 5000);
+    return c.call_id || null;
+  } catch (e) { console.error('voice retell register', e.message); return null; }
+}
+
+// The old Claude assistant's first turn: used when Retell is not available.
+async function claudeHello(base, from, known) {
+  const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
+  const hello = `Hi${first ? ` ${first}` : ''}, you've reached Shine the Mentalist. Shine is away at the moment, so this is his virtual assistant. I can take your details and have him call you back. Who am I speaking with, and what's the event?`;
+  const st = { f: {}, h: [['a', hello]], n: 0, e: 0, c: known?.id || null, k: known && !isPlaceholderName(known.name) ? known.name : '' };
+  return gather(base, st, hello);
+}
+
+// call_analyzed from Retell: read the call back from Retell (never trust the posted body), then lead + text + push.
+async function retellDone(body) {
+  if (body?.event !== 'call_analyzed') return 'ignored';
+  const id = String(body?.call?.call_id || '');
+  if (!/^[\w-]{6,80}$/.test(id) || !RETELL_KEY) return 'no id';
+  const c = await retell('GET', `/v2/get-call/${encodeURIComponent(id)}`, null, 8000);
+  if (c.agent_id !== RETELL_AGENT || c.metadata?.line !== 'business') return 'not ours';
+  const rid = id.slice(-10);
+  const dup = await sb(`messages?content=ilike.${encodeURIComponent(`*[retell ${rid}]*`)}&select=id&limit=1`);
+  if (Array.isArray(dup) && dup.length) return 'already saved';
+  const a = c.call_analysis?.custom_analysis_data || {};
+  const turns = (c.transcript_object || []).filter((t) => t && t.content);
+  const callerSaid = turns.some((t) => t.role === 'user' && String(t.content).trim().length > 1);
+  if (a.spam === true || a.spam === 'true') return 'spam';
+  const from = c.from_number || '';
+  if (!callerSaid) {
+    await pushShine('Missed business call', `${prettyNumber(from)} hung up before saying anything.`, c.metadata?.client_id || null);
+    return 'silent';
+  }
+  const pick = (k) => (typeof a[k] === 'string' && a[k].trim() ? a[k].trim() : (typeof a[k] === 'number' ? String(a[k]) : ''));
+  const f = Object.fromEntries(['name', 'event_type', 'event_date', 'city', 'venue', 'guests', 'callback', 'email', 'notes'].map((k) => [k, pick(k)]).filter(([, v]) => v));
+  if (!f.notes && c.call_analysis?.call_summary) f.notes = String(c.call_analysis.call_summary).slice(0, 400);
+  const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', t.content]), c: c.metadata?.client_id || null, sid: rid, rid };
+  await finish(st, from, null, 'Aura');
+  return 'saved';
+}
+
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'text/xml');
   if (req.method !== 'POST') { res.status(405).send(twiml('')); return; }
+  if (req.query.step === 'retell') {
+    res.setHeader('Content-Type', 'application/json');
+    try { const r = await retellDone(req.body || {}); res.status(200).send(JSON.stringify({ ok: true, r })); }
+    catch (e) { console.error('voice retell done', e.message); res.status(500).send(JSON.stringify({ ok: false })); }
+    return;
+  }
   if (!signatureOk(req)) { console.error('voice: bad Twilio signature'); res.status(403).send(twiml('')); return; }
 
   const p = req.body || {};
@@ -276,11 +358,25 @@ export default async function handler(req, res) {
     if (String(p.DialBridged) === 'true') { res.status(200).send(twiml('<Hangup/>')); return; }
     const from = String(p.From || '');
     const known = await findClient(from).catch(() => null);
-    const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
-    const hello = `Hi${first ? ` ${first}` : ''}, you've reached Shine the Mentalist. Shine can't get to the phone right now, so this is his virtual assistant. I can take the details and have him call you back. Who am I speaking with, and what's the event?`;
-    const st = { f: {}, h: [['a', hello]], n: 0, e: 0, c: known?.id || null, k: known && !isPlaceholderName(known.name) ? known.name : '' };
-    pushShine('Missed business call', `${known && !isPlaceholderName(known.name) ? known.name : prettyNumber(from)} called. The assistant is taking the details.`, known?.id);
-    res.status(200).send(twiml(gather(base, st, hello)));
+    pushShine('Missed business call', `${known && !isPlaceholderName(known.name) ? known.name : prettyNumber(from)} called. Aura is taking the details.`, known?.id);
+    const rid = await registerRetell(from, known);
+    if (rid) {
+      const done = esc(`${base}?step=retell-done`);
+      res.status(200).send(twiml(`<Dial timeout="15" action="${done}" method="POST"><Sip>sip:${esc(rid)}@sip.retellai.com</Sip></Dial>`));
+      return;
+    }
+    res.status(200).send(twiml(await claudeHello(base, from, known)));
+    return;
+  }
+
+  // 2b. The Retell leg ended. Connected = Aura had the call. Not connected = the Claude assistant answers instead.
+  if (step === 'retell-done') {
+    const ok = ['completed', 'answered'].includes(String(p.DialCallStatus || ''));
+    if (ok) { res.status(200).send(twiml('<Hangup/>')); return; }
+    console.error('voice retell leg', p.DialCallStatus, p.DialSipResponseCode || '');
+    const from = String(p.From || '');
+    const known = await findClient(from).catch(() => null);
+    res.status(200).send(twiml(await claudeHello(base, from, known)));
     return;
   }
 
@@ -336,13 +432,13 @@ export default async function handler(req, res) {
   res.status(200).send(twiml('<Hangup/>'));
 }
 
-async function finish(st, from, client) {
+async function finish(st, from, client, by = 'the assistant') {
   const c = client || await saveLead(st, from).catch(() => null);
   const text = summaryText(st, from);
   const transcript = (st.h || []).map(([w, t]) => `${w === 'a' ? 'Assistant' : 'Caller'}: ${t}`).join('\n');
   if (c?.id) {
     await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: c.id, channel: 'sms', direction: 'inbound', status: 'received', to_address: null,
-      content: `Phone call, taken by the assistant:\n${transcript}`.slice(0, 4000) }]) });
+      content: `Phone call, taken by ${by}${st.rid ? ` [retell ${st.rid}]` : ''}:\n${transcript}`.slice(0, 4000) }]) });
   }
   await Promise.all([
     textShine(text),
