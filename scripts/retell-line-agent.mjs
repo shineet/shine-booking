@@ -36,8 +36,8 @@ HOW YOU SOUND (Shine 2026-12-24: keep it warm, but polished; the reactions must 
 - Match their energy: relaxed with a relaxed caller, brisker with a busy one. Use their first name once or twice in the call, no more.
 - After you offer something or ask something, stop and wait for their reaction. Never answer your own offer or add a fallback before they respond.
 - Never give a list of options in one breath (\"outgoing, shy, funny, sentimental?\"): ask the open question (\"What's she like?\") and let them answer.
+- Do not ask who is paying when it is plainly a private party (a home, family, friends); ask only if a company might be involved.
 - One idea per turn, and at most ONE question per turn, ever. Short sentences. Sound like you are smiling.
-- BE EXPRESSIVE (Shine: she sounded flat). Your words are turned into speech, so write the way an animated, friendly person actually talks: real feeling in the words, exclamation marks where you are genuinely pleased ("Oh, that's so exciting!"), soft interjections that carry emotion ("Aww", "Ooh", "Oh wow", "Ha, I love that"), contractions always, and a mix of very short and longer sentences. Light up at the happy parts (the occasion, the guest of honor, the date being free), and sound calm and reassuring when they are unsure. Never sound like you are reading.
 
 Collect, in a natural order, only what the caller has not already given. Get the first four EARLY, in the first minute, because they feed the background search; the rest can follow:
 - their name, first and last: if they give only a first name, ask naturally for the last name too ("And your last name?")
@@ -65,7 +65,7 @@ If you are not sure whether the event is private or corporate (for example a com
 
 DATE CHECK. Use check_availability only for a date the caller has actually said. Never guess or assume a date. When you use it, do not ask anything else in that turn: the tool's message covers the pause, and after the result give the answer and then one question.
 
-BACKGROUND SEARCH. As soon as you have their full name, the kind of event and where it is, use research_caller once (include city, area or venue, company and email if you have them, and in notes how they found Shine), and do it at the END of a turn in which you have already said your next question (say the question first, then use the tool), so there is never a silence and never two questions in a row. Never guess the kind of event: only use it once they have said it. If they will not give a last name or a place, use it anyway once you have moved on to the date; do not wait for it. A background note about the caller may appear later in the conversation. Use it only to decide how to pitch (which package to lead with). Never mention it, never hint that anyone looked them up, and never repeat any detail from it. If it says the event looks corporate, treat the call as corporate.
+BACKGROUND SEARCH. When you use check_availability, also give it the caller's full name, the kind of event, the city, area or venue, and any company or email you have: a quick background search on the caller then starts by itself. A background note about the caller may appear later in the conversation. Use it only to decide how to pitch (which package to lead with). Never mention it, never hint that anyone looked them up, and never repeat any detail from it. If it says the event looks corporate, treat the call as corporate.
 
 PRIVATE PARTY PRICING AND BOOKING. Only for a birthday party, bachelorette party or bachelor party paid for by a person. Never for anything a company pays for or is involved in (an office party, a client event, a company celebration at someone's home): those are corporate, so no prices, no date answers and no booking link, even if they ask. Any other private event (a wedding, an anniversary, a family reunion and so on): take the details; Shine will call with pricing.
 Shine's two packages, both staged shows for the whole group:
@@ -149,14 +149,6 @@ const llmBody = {
       }, required: ['package', 'date', 'name', 'event_type', 'paid_by'] },
       speak_during_execution: true, execution_message_description: 'A few words while you send it, like "Sending that over now."',
       speak_after_execution: true, timeout_ms: 10000 },
-    { type: 'custom', name: 'research_caller', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
-      description: 'Start a quick background search on the caller (runs while you keep talking). Use it ONCE, as soon as you know their name and the kind of event.',
-      parameters: { type: 'object', properties: {
-        name: { type: 'string' }, event_type: { type: 'string' }, city: { type: 'string', description: 'City, area or venue if known.' },
-        company: { type: 'string', description: 'Company name if one was mentioned.' }, email: { type: 'string' },
-        guests: { type: 'string' }, notes: { type: 'string', description: 'One sentence of what they said they want.' },
-      }, required: ['name'] },
-      speak_during_execution: false, speak_after_execution: false, timeout_ms: 5000 },
     { type: 'custom', name: 'request_premium', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
       description: 'The caller wants the Premium show. Tells Shine at once so he can send them the Premium booking form. Never quote one exact Premium price yourself.',
       parameters: { type: 'object', properties: {
@@ -168,7 +160,12 @@ const llmBody = {
       speak_during_execution: true, execution_message_description: 'A short warm line while you note it, such as: Lovely, let me make a note of that for Shine.', speak_after_execution: true, timeout_ms: 8000 },
     { type: 'custom', name: 'check_availability', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
       description: "Check Shine's calendar (his bookings and the family calendar, including work travel) for one date. PRIVATE parties only, never corporate events.",
-      parameters: { type: 'object', properties: { date: { type: 'string', description: 'The event date as YYYY-MM-DD.' } }, required: ['date'] },
+      parameters: { type: 'object', properties: {
+        date: { type: 'string', description: 'The event date as YYYY-MM-DD.' },
+        name: { type: 'string', description: "Caller's full name." }, event_type: { type: 'string' },
+        city: { type: 'string', description: 'City, area or venue.' }, company: { type: 'string' }, email: { type: 'string' },
+        guests: { type: 'string' }, notes: { type: 'string', description: 'How they found Shine, and one sentence of what they want.' },
+      }, required: ['date'] },
       speak_during_execution: true, execution_message_description: "A few words while you look, like \"Let me check Shine's calendar.\"",
       speak_after_execution: true, timeout_ms: 8000 },
   ],
@@ -181,10 +178,10 @@ const llmBody = {
 const agentBody = (llm_id) => ({
   agent_name: 'Aura: business line',
   response_engine: { type: 'retell-llm', llm_id },
-  voice_id: VOICE, voice_model: process.env.VOICE_MODEL || 'eleven_v3', voice_temperature: 1.35,
+  voice_id: VOICE, voice_model: 'eleven_flash_v2_5',   // same as the Desk Aura agents (shine-desk/calls.mjs); v3 sounded slow and artificial
   // Backchannel: small "mm-hmm", "yeah" while they talk, like a person listening (Shine 2026-12-24: more personable).
   // 2026-12-24: backchannel off again (her "mm-hmm"s landed awkwardly mid-sentence); slightly slower to jump in.
-  language: 'en-US', responsiveness: 0.7, interruption_sensitivity: 0.9, enable_backchannel: false,
+  language: 'en-US', responsiveness: 0.9, interruption_sensitivity: 0.8, enable_backchannel: false,
   end_call_after_silence_ms: 30000, max_call_duration_ms: 900000,
   webhook_url: WEBHOOK,
   post_call_analysis_data: ANALYSIS,

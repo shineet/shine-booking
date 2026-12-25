@@ -345,6 +345,12 @@ async function retellFn(body) {
     return { result: 'Started. Carry on with the call; a background note may arrive later. Never mention it.' };
   }
   if (body?.name !== 'check_availability') return { result: 'Unknown function.' };
+  // The background search starts with the date check (2026-12-25: a separate research tool left her silent).
+  if (body.args?.name) {
+    const job = researchJob(c, body.args).catch((e) => console.error('voice research job', e.message));
+    const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else job.then(() => {});
+  }
   const date = String(body?.args?.date || '').trim();
   // A real person takes a moment to look at a calendar: never answer in the same breath as "let me check" (Shine 2026-12-24).
   const t0 = Date.now();
