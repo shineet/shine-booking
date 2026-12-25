@@ -346,7 +346,11 @@ async function retellFn(body) {
   }
   if (body?.name !== 'check_availability') return { result: 'Unknown function.' };
   const date = String(body?.args?.date || '').trim();
+  // A real person takes a moment to look at a calendar: never answer in the same breath as "let me check" (Shine 2026-12-24).
+  const t0 = Date.now();
   const r = await checkDate(sb, date);
+  const wait = 2600 - (Date.now() - t0);
+  if (wait > 0 && !process.env.VOICE_TEST) await new Promise((ok) => setTimeout(ok, wait));
   const say = {
     away: 'AWAY: Shine is travelling and not available on that date. Tell them kindly, and ask if another date could work.',
     hold: 'HOLD: something is on Shine\'s calendar that day. Never say what. Say something like: "It looks like Shine may have something on his calendar that day. I\'ll have him check and confirm back to you." Then carry on taking the details.',
