@@ -247,7 +247,42 @@ function gather(base, st, prompt) {
     + `<Redirect method="POST">${action}</Redirect>`;
 }
 
+function retellCard({ f, from, pick, premium, linkSent }) {
+  const callback = f.callback && last10(f.callback).length === 10 && last10(f.callback) !== last10(from) ? f.callback : from;
+  const kind = pick('client_kind');
+  const forWho = pick('guest_of_honor');
+  const honorName = forWho.split(/[,(]/)[0].trim();
+  const honorWho = forWho.split(',')[0].trim();              // "Alice (daughter)"
+  const honorAbout = forWho.split(',').slice(1).join(',').trim();
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(f.event_date || '') ? new Date(`${f.event_date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : (f.event_date || '');
+  const where = [f.venue, f.city].filter(Boolean).filter((v, i, a) => a.findIndex((x) => x.toLowerCase().includes(v.toLowerCase()) || v.toLowerCase().includes(x.toLowerCase())) === i).join(', ');
+  const ds = pick('date_status');
+  let next = '';
+  if (premium) next = `NEXT: send the Premium booking form (${'$'}2,000 to ${'$'}2,500, your price). Aura told them it is coming.`;
+  else if (linkSent) next = `DONE: booking link sent${pick('quote') ? ` (${pick('quote').replace(/,? ?link sent/i, '')})` : ''}. Booked once the deposit is paid.`;
+  else if (kind === 'corporate') next = 'NEXT: corporate, call them back (Aura gave no price or date).';
+  else next = 'NEXT: call them back.';
+  const lines = [
+    `Aura took a call${kind ? ` (${kind})` : ''}`,
+    '',
+    `${f.name || 'Name not given'} · ${prettyNumber(callback)}`,
+    [f.event_type && (f.event_type.charAt(0).toUpperCase() + f.event_type.slice(1)), honorName && `for ${honorName}`, pick('company') && `· ${pick('company')}`].filter(Boolean).join(' ') || null,
+    [day, where, f.guests && `${f.guests} guests`].filter(Boolean).join(' · ') || null,
+    ds && ds !== 'unchecked' ? `Date: ${ds}` : null,
+    pick('event_format') ? `Format: ${pick('event_format')}` : null,
+    '',
+    next,
+    (pick('quote') && !linkSent && !premium) ? `Quoted: ${pick('quote')}` : null,
+    pick('performance_wanted') && !premium && !linkSent ? `Wants: ${pick('performance_wanted')}` : null,
+    [pick('interest') && `Interest: ${pick('interest')}`, pick('heard_from') && `Found you: ${pick('heard_from')}`].filter(Boolean).join(' · ') || null,
+    honorAbout ? `About ${honorWho}: ${honorAbout}` : null,
+    pick('email') ? `Email: ${pick('email')}` : null,
+  ];
+  return lines.filter((l) => l !== null && l !== undefined).join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+}
+
 function summaryText(st, from) {
+  if (st.card) return st.card;
   const f = st.f || {};
   const bits = [f.name || prettyNumber(from), f.event_type, f.event_date, f.city || f.venue, f.guests && `${f.guests} guests`].filter(Boolean).join(', ');
   const cb = f.callback && last10(f.callback).length === 10 && last10(f.callback) !== last10(from) ? ` Call back on ${prettyNumber(f.callback)}.` : ` Number ${prettyNumber(from)}.`;
@@ -468,6 +503,10 @@ async function retellDone(body) {
   const noDash = (x) => String(x).replace(/\s*[—–]\s*/g, ', ');
   for (const k of Object.keys(f)) f[k] = noDash(f[k]);
   const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', noDash(t.content)]), c: c.metadata?.client_id || null, sid: rid, rid };
+  // A readable text for Shine (2026-12-24: the one-line "a | b | c" text was hard to read).
+  const tools = (c.transcript_with_tool_calls || []).filter((t) => t.role === 'tool_call_result' || t.role === 'tool_call_invocation');
+  const done = (name, ok) => tools.some((t, i) => t.role === 'tool_call_invocation' && t.name === name && tools.slice(i + 1).some((r) => r.role === 'tool_call_result' && String(r.content || '').includes(ok)));
+  st.card = noDash(retellCard({ f, from, pick, premium: done('request_premium', 'NOTED'), linkSent: done('send_booking_link', 'SENT') }));
   await finish(st, from, null, 'Aura');
   return 'saved';
 }
@@ -606,6 +645,6 @@ async function finish(st, from, client, by = 'the assistant') {
   }
   await Promise.all([
     textShine(text),
-    pushShine(c?._new ? 'New lead from a phone call' : 'Call details taken', text.replace(/^Missed business call, the assistant took it: /, ''), c?.id),
+    pushShine(c?._new ? 'New lead from a phone call' : 'Call details taken', st.card ? st.card.split('\n').filter(Boolean).slice(1, 5).join(' · ') : text.replace(/^Missed business call, the assistant took it: /, ''), c?.id),
   ]);
 }

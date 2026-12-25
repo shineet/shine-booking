@@ -184,7 +184,7 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
   };
   const out = JSON.parse((await run({ step: 'fn' }, { name: 'research_caller', call: { call_id: 'call_res12345678' }, args: { name: 'Frank Diaz', event_type: 'birthday party', city: 'Westlake' } }, { twilio: false })).body).result;
   assert.match(out, /^Started/);
-  assert.match(seen.inject.call_control.additional_context, /Lead with Signature/);
+  assert.match(seen.inject.call_control.additional_context, /lead with Signature/i);
   assert.match(seen.inject.call_control.additional_context, /NEVER mention it/);
   assert.equal(seen.inject.call_control.trigger_response, false);
   assert.match(seen.patch.notes, /\[research [^\]]+\] Research \(during the call\): private, affordability HIGH/);
