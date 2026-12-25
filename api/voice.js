@@ -295,6 +295,7 @@ async function retellFn(body) {
   if (!/^[\w-]{6,80}$/.test(id) || !RETELL_KEY) return { result: 'Not available right now. Take their details; Shine will confirm the date.' };
   const c = await retell('GET', `/v2/get-call/${encodeURIComponent(id)}`, null, 4000).catch(() => null);
   if (!c || c.agent_id !== RETELL_AGENT || !['ongoing', 'registered'].includes(c.call_status)) return { result: 'Not available right now. Take their details; Shine will confirm the date.' };
+  if (body?.name === 'send_booking_link') return sendBookingLink(c, body.args || {});
   if (body?.name !== 'check_availability') return { result: 'Unknown function.' };
   const date = String(body?.args?.date || '').trim();
   const r = await checkDate(sb, date);
@@ -306,6 +307,63 @@ async function retellFn(body) {
   }[r.status] || 'UNKNOWN';
   console.log('voice fn check_availability', date, r.status);
   return { result: say, status: r.status };
+}
+
+// Aura closes a private party: the lead is made (or found) now, and the caller gets the single-card pricing link
+// for the agreed package, the same link Shine sends from the app's Agreed price option. Paying the 50% deposit on it
+// creates the booking (stripe.js bookOnPay), so a phone "yes" never books a date by itself. Rules re-checked here,
+// not just in the prompt: fixed packages and prices only, private party types only, the date must be FREE, at most two
+// texts per call.
+const PACKAGES = {
+  deluxe: { only: 'deluxe', dur: 45, price: 1000, label: 'Deluxe show (45 minutes)' },
+  deluxe30: { only: 'deluxe', dur: 30, price: 750, label: 'Deluxe show (30 minutes)' },
+  signature: { only: 'signature', dur: 60, price: 1500, label: 'Signature experience (60 minutes)' },
+};
+const linksSent = new Map();   // call id -> count, per warm instance (the prompt is the main guard)
+async function sendBookingLink(call, a) {
+  const pkg = PACKAGES[String(a.package || '')];
+  const type = String(a.event_type || '').toLowerCase();
+  const date = String(a.date || '').trim();
+  const from = call.from_number || '';
+  if (!pkg) return { result: 'Unknown package. Use deluxe, deluxe30 or signature.' };
+  if (!/birthday|bachelorette|bachelor/.test(type)) return { result: 'Not sent: online booking is only for birthday, bachelorette and bachelor parties. Tell them Shine will call with pricing.' };
+  if (last10(from).length !== 10) return { result: 'Not sent: no number to text. Tell them Shine will text the link.' };
+  const n = linksSent.get(call.call_id) || 0;
+  if (n >= 2) return { result: 'Already sent twice. Tell them to check their messages; Shine can resend it.' };
+  const avail = await checkDate(sb, date);
+  if (avail.status !== 'free') return { result: `Not sent: the date is ${avail.status}, so Shine must confirm it first. Tell them Shine will be in touch to confirm the date.` };
+  const name = String(a.name || '').trim().slice(0, 60);
+  const honor = String(a.guest_of_honor || '').trim().slice(0, 60);
+  const st = { f: { name, event_type: type, event_date: date, guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), city: String(a.city || '').slice(0, 60),
+    notes: `Aura sent the ${pkg.label} link at $${pkg.price}, 50% deposit${honor ? `. Guest of honor: ${honor}` : ''}` }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
+  const client = await saveLead(st, from).catch((e) => (console.error('voice link lead', e.message), null));
+  if (!client?.id) return { result: 'Not sent: the booking app could not be reached. Tell them Shine will text the link shortly.' };
+  const q = new URLSearchParams({ type: 'private', only: pkg.only, dur: String(pkg.dur), price: String(pkg.price), dep: '50', cid: client.id });
+  const link = `https://shine-booking.vercel.app/pricing.html?${q}`;
+  const first = name.split(/\s+/)[0];
+  const text = `Hi${first ? ` ${first}` : ''}, this is Aura, Shine the Mentalist's assistant. Here is the ${pkg.label} we talked about for ${humanDay(date)}, $${pkg.price.toLocaleString('en-US')}: ${link}\nA 50% deposit locks in your date. Questions? Just reply here.`;
+  const ok = await textTo(from, text);
+  if (!ok) return { result: 'Not sent: the text failed. Tell them Shine will text the link shortly.' };
+  linksSent.set(call.call_id, n + 1);
+  await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text }]) });
+  pushShine('Aura sent a booking link', `${name || prettyNumber(from)}: ${pkg.label} $${pkg.price} for ${humanDay(date)}. Booked once the deposit is paid.`, client.id);
+  console.log('voice fn send_booking_link', pkg.only, pkg.price, date);
+  return { result: `SENT: the link for the ${pkg.label} at $${pkg.price} is on its way to their phone. Tell them, and that the 50% deposit locks in the date.` };
+}
+function humanDay(iso) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  return isNaN(d) ? iso : d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
+async function textTo(to, body) {
+  try {
+    const auth = Buffer.from(`${process.env.TWILIO_SID}:${process.env.TWILIO_TOKEN}`).toString('base64');
+    const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_SID}/Messages.json`, {
+      method: 'POST', headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ To: to, From: process.env.TWILIO_FROM || BUSINESS, Body: body.slice(0, 1500) }),
+    });
+    if (!r.ok) { console.error('voice link text', r.status, (await r.text()).slice(0, 200)); return false; }
+    return true;
+  } catch (e) { console.error('voice link text', e.message); return false; }
 }
 
 // call_analyzed from Retell: read the call back from Retell (never trust the posted body), then lead + text + push.
@@ -333,7 +391,7 @@ async function retellDone(body) {
   // Corporate details have no column of their own: they lead the notes line.
   const extra = [pick('company') && `Company: ${pick('company')}`, pick('venue_type') && `Venue type: ${pick('venue_type')}`,
     pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`,
-    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
+    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('quote') && `Quote: ${pick('quote')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
   if (extra) f.notes = [extra, f.notes].filter(Boolean).join(' | ');
   const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', t.content]), c: c.metadata?.client_id || null, sid: rid, rid };
   await finish(st, from, null, 'Aura');

@@ -47,7 +47,20 @@ PRIVATE PARTIES (a birthday, bachelorette, bachelor, house party, anniversary, f
 - HOLD: say something like "It looks like Shine may have something on his calendar that day. I'll have him check and confirm back to you." Never say what it is. Then carry on collecting the details.
 - AWAY: tell them kindly that Shine is travelling and not available that date, and ask if another date could work; check a new date the same way.
 - UNKNOWN: do not say whether the date is free; Shine will confirm.
-For now, never quote a price and never confirm a booking: Shine will call to confirm the price and finalize. If you are not sure whether the event is private or corporate (for example a company party at someone's home), treat it as corporate and do not check the date.
+If you are not sure whether the event is private or corporate (for example a company party at someone's home), treat it as corporate and do not check the date.
+
+PRIVATE PARTY PRICING AND BOOKING. Only for a birthday party, bachelorette party or bachelor party paid for by a person. Any other private event (a wedding, an anniversary, a family reunion and so on): take the details; Shine will call with pricing.
+Shine's two packages, both staged shows for the whole group:
+- Deluxe, one thousand dollars: a 45-minute interactive mind-reading and magic show where everyone gets involved.
+- Signature, fifteen hundred dollars: a full hour, and the whole show builds to a grand finale made just for the guest of honor. Before the party Shine learns a little about them from the organizer, so the finale reveals things only their closest friends would know, and it ends in a magical moment set to a song written just for them.
+Say "the birthday girl", "the bride-to-be", "the groom-to-be" or their name. Never explain how anything works. Ask the organizer to keep the finale a surprise.
+Which to lead with: if you have heard at least two of these, lead with Signature ("Most people choose his Signature experience"): an upscale venue (country club, hotel, private estate, catered event) or upscale area (Westlake, Tarrytown, Barton Creek, Lakeway, Steiner Ranch); about 30 guests or more; real excitement about magic or making it special; asking what is possible before asking the price. Otherwise lead with Deluxe and offer Signature as the upgrade. Describe a package in two or three short sentences, never as a list.
+If they push back on price: first, offer a shorter 30-minute version of the Deluxe show for seven hundred fifty dollars. If they still push back, never go lower: say "Let me have Shine call you, he may be able to work something out." Never discount Signature; offer Deluxe instead.
+Strolling: never offer it. If they ask, say "Shine can do strolling, but his strongest piece is the staged show, where the whole group experiences it together, and that's what he recommends for a party." If they still want strolling, take the details; Shine will call with pricing.
+Outside the Austin area (more than about an hour's drive): you may give the package prices, but say Shine will confirm travel, and do not send the booking link.
+Booking: only when check_availability said FREE for their date and they clearly choose a package and price. Confirm the package, price and date in one sentence, make sure you have their name, then say: "I'll text you a link with the package and price. A fifty percent deposit locks in the date, and then Shine will send a short questionnaire about the guest of honor." Use send_booking_link. If it fails, say Shine will text it to them shortly. If the date was HOLD, AWAY or UNKNOWN, you may share the prices if asked, but do not send the link: Shine will confirm the date first.
+
+HOW YOU TALK ABOUT SHINE. You are proud of him, like an assistant who has seen his shows, but in small doses: at most two short remarks in the whole call, each one a natural reaction to something the caller just said, never a speech. React like a person first ("Oh, a surprise for your wife, she's going to love that."). True things you may say: his shows are interactive and the whole group takes part; guests usually end up filming the finale; he performs for corporate events and private parties across Texas; he has lots of five-star Google reviews, and they are on texasmentalist.com. Never invent clients, numbers, awards or stories.
 
 If they are not booking (an existing client with a question, a vendor, anyone else), take a short message and their name instead.
 
@@ -76,6 +89,7 @@ const ANALYSIS = [
   { type: 'string', name: 'venue_type', description: 'Type of venue (hotel ballroom, restaurant, office, home, conference center). Empty if not given.', required: false },
   { type: 'string', name: 'event_format', description: 'Format and timing: cocktail hour, dinner, lunch, conference session, awards program, and the time if said. Empty if not given.', required: false },
   { type: 'string', name: 'performance_wanted', description: "What they want Shine to do: stage show, strolling, both, or not sure yet, in their words. Empty if it never came up.", required: false },
+  { type: 'string', name: 'quote', description: 'Package and price discussed or agreed (e.g. "Signature $1500 agreed, link sent" or "Deluxe $1000 quoted, wants to think"). Empty if no price came up.', required: false },
   { type: 'enum', name: 'client_kind', description: 'Corporate (paid by a company, or a planner for a company), private (paid by a person), or unclear.', choices: ['corporate', 'private', 'unclear'], required: false },
   { type: 'enum', name: 'date_status', description: 'The last check_availability result for the date they want: free, hold, away, unknown, or unchecked if it was not used.', choices: ['free', 'hold', 'away', 'unknown', 'unchecked'], required: false },
   { type: 'string', name: 'notes', description: 'One or two sentences: what they want, any message for Shine, and anything else useful (company, budget they mentioned, time of event).', required: false },
@@ -89,6 +103,19 @@ const llmBody = {
   model: MODEL,
   general_tools: [
     { type: 'end_call', name: 'end_call', description: 'Hang up after saying goodbye, or on a robocall, recording or sales pitch.' },
+    { type: 'custom', name: 'send_booking_link', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
+      description: 'Text the caller the booking link for the package and price they agreed to (a 50% deposit locks the date). Private birthday, bachelorette or bachelor parties only, and only after check_availability said FREE.',
+      parameters: { type: 'object', properties: {
+        package: { type: 'string', enum: ['deluxe', 'deluxe30', 'signature'], description: 'deluxe = 45-minute show $1000; deluxe30 = 30-minute show $750; signature = 60-minute show with the custom finale $1500.' },
+        date: { type: 'string', description: 'Event date, YYYY-MM-DD.' },
+        name: { type: 'string', description: "The caller's name." },
+        event_type: { type: 'string', description: 'birthday party, bachelorette party or bachelor party' },
+        guest_of_honor: { type: 'string', description: 'Name of the birthday person, bride-to-be or groom-to-be, if known.' },
+        guests: { type: 'string', description: 'Rough guest count, digits.' },
+        city: { type: 'string', description: 'City or area.' },
+      }, required: ['package', 'date', 'name', 'event_type'] },
+      speak_during_execution: true, execution_message_description: 'A few words while you send it, like "Sending that over now."',
+      speak_after_execution: true, timeout_ms: 10000 },
     { type: 'custom', name: 'check_availability', url: 'https://shine-booking.vercel.app/api/voice?step=fn', method: 'POST',
       description: "Check Shine's calendar (his bookings and the family calendar, including work travel) for one date. PRIVATE parties only, never corporate events.",
       parameters: { type: 'object', properties: { date: { type: 'string', description: 'The event date as YYYY-MM-DD.' } }, required: ['date'] },

@@ -131,6 +131,38 @@ assert.equal((await fn('2027-03-07')).status, undefined);
 globalThis.fetch = realFetch;
 console.log('ok 7 live date check (away/hold/free, refused when not live or not ours)');
 
+// 8. send_booking_link
+{
+  getCall = { call_id: 'call_link1234567', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' }, from_number: '+15125550199' };
+  const sent = [];
+  const realFetch2 = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    url = String(url);
+    if (url.includes('family_note')) return new Response(JSON.stringify([{ content: 'Jan 20 Magic show' }]), { status: 200 });
+    if (url.includes('/rest/v1/bookings?')) return new Response('[]', { status: 200 });
+    if (url.includes('api.twilio.com')) { sent.push(decodeURIComponent(String(init.body).replace(/\+/g, " "))); return new Response('{}', { status: 201 }); }
+    return realFetch2(url, init);
+  };
+  const link = async (args) => JSON.parse((await run({ step: 'fn' }, { name: 'send_booking_link', call: { call_id: 'call_link1234567' }, args }, { twilio: false })).body).result;
+  let out = await link({ package: 'signature', date: '2027-03-06', name: 'Jenny Lee', event_type: 'bachelorette party', guest_of_honor: 'Amy' });
+  assert.match(out, /^SENT/);
+  assert.match(sent[0], /only=signature&dur=60&price=1500&dep=50&cid=cl1/);
+  assert.match(sent[0], /To=\+15125550199/);
+  assert.match(sent[0], /Hi Jenny, this is Aura/);
+  out = await link({ package: 'deluxe', date: '2027-01-20', name: 'Jenny', event_type: 'birthday party' });
+  assert.match(out, /date is hold/);                                    // a gig that day: no link
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'wedding' });
+  assert.match(out, /only for birthday/);
+  out = await link({ package: 'cheap', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' });
+  assert.match(out, /Unknown package/);
+  out = await link({ package: 'deluxe30', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' });
+  assert.match(sent[1], /only=deluxe&dur=30&price=750/);
+  out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' });
+  assert.match(out, /Already sent twice/);
+  globalThis.fetch = realFetch2;
+  console.log('ok 8 booking link: sent / hold / wrong type / bad package / 30-min / max two');
+}
+
 // 7. Retell not configured: straight to Claude
 delete process.env.RETELL_API_KEY;
 console.log('all passed');
