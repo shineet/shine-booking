@@ -538,6 +538,8 @@ export default async function handler(req, res) {
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const base = `https://${host}/api/voice`;
   const caller = p.Direction === 'outbound-dial' ? (req.query.from || '') : p.From;
+  // One line per Twilio step (2026-12-24: a dropped call left no trace at all).
+  console.log('voice step', step || 'incoming', String(p.CallSid || '').slice(-6), p.CallStatus || '', p.DialCallStatus ? `dial=${p.DialCallStatus}` : '', p.DialBridged ? `bridged=${p.DialBridged}` : '');
 
   // 1. A call comes in: ring Shine, business number as caller ID, whisper first.
   if (!step) {
