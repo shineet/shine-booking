@@ -9,6 +9,7 @@ import { createCheckoutSession, retrieveSession } from '../lib/stripe.js';
 import { applyChargeRefunds } from '../lib/refunds.js';
 import { getQuote, publicView, startCheckout, onQuotePaid, createQuote, sbq } from '../lib/quotes.js';
 import { tokenValid } from '../lib/dashboard-token.js';
+import { internalKey } from '../lib/internal-key.js';
 
 // Soft Supabase GET for the availability check (rows, or null when unreadable).
 async function sbSoft(path) {
@@ -25,7 +26,7 @@ async function alertShine(title, body) {
 async function bookFromQuote(q, session) {
   const md = session.metadata || {};
   const r = await fetch(`${APP_BASE}/api/select-package`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': internalKey() },
     body: JSON.stringify({ clientId: q.client_id, name: md.name || undefined, contact: md.contact || undefined, category: 'private',
       tier: q.package === 'deluxe30' ? 'deluxe' : q.package, label: q.package === 'signature' ? 'Signature' : q.package === 'deluxe30' ? 'Deluxe (30 min)' : 'Deluxe',
       price: q.price, format: 'stage', readyToBook: true }),
@@ -121,7 +122,7 @@ export default async function handler(req, res) {
           if (md.bookOnPay === '1' && md.clientId) {
             try {
               await fetch(`${APP_BASE}/api/select-package`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': internalKey() },
                 body: JSON.stringify({
                   clientId: md.clientId,
                   name: md.name || undefined,

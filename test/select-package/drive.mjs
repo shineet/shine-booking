@@ -22,6 +22,8 @@ const check = (label, ok, extra = '') => {
 process.env.SUPABASE_URL = 'https://stub.supabase.test';
 process.env.SUPABASE_SECRET_KEY = 'stub-key';
 process.env.RESEND_KEY = 'stub-resend';
+const { internalKey } = await import('../../lib/internal-key.js');
+const IK = { 'x-internal-key': internalKey() };
 
 // The client and booking the stub serves. Each scenario rewrites these.
 let CLIENT = null;
@@ -89,7 +91,7 @@ const bookingWrites = () => calls.filter(c => c.url.includes('/rest/v1/bookings'
     fee: 350, intake_status: 'completed', contract_status: 'sent',
     venue_address: 'east 2nd street', payment_amount: 175
   };
-  await handler({ method: 'POST', body: {
+  await handler({ method: 'POST', headers: IK, body: {
     clientId: 'client-1', category: 'private', tier: 'standard',
     label: 'Signature Show', price: 350, readyToBook: true
   } }, res());
@@ -123,7 +125,7 @@ const bookingWrites = () => calls.filter(c => c.url.includes('/rest/v1/bookings'
     booking_id: null, last_channel: 'email'
   };
   BOOKING = null;
-  await handler({ method: 'POST', body: {
+  await handler({ method: 'POST', headers: IK, body: {
     clientId: 'client-2', category: 'private', tier: 'standard',
     label: 'Signature Show', price: 500, readyToBook: true
   } }, res());
@@ -149,7 +151,7 @@ const bookingWrites = () => calls.filter(c => c.url.includes('/rest/v1/bookings'
     booking_id: 'booking-GONE', last_channel: 'email'
   };
   BOOKING = null; // the GET for booking-GONE comes back empty
-  await handler({ method: 'POST', body: {
+  await handler({ method: 'POST', headers: IK, body: {
     clientId: 'client-3', category: 'private', tier: 'standard',
     label: 'Signature Show', price: 400, readyToBook: true
   } }, res());
@@ -159,6 +161,16 @@ const bookingWrites = () => calls.filter(c => c.url.includes('/rest/v1/bookings'
         `(${bookingWrites().filter(c => c.method === 'POST').length} inserts)`);
   check('and the client is relinked to it',
         CLIENT.booking_id === 'booking-NEW', `(points at ${CLIENT.booking_id})`);
+
+  // ---------------------------------------------------------------- scenario 4 (2026-12-25)
+  // Advance is mandatory: a web page asking to book WITHOUT the webhook key must not book or send the intake.
+  calls = [];
+  CLIENT = { id: 'client-4', name: 'Unpaid', email: 'unpaid@example.com', last_channel: 'email' };
+  BOOKING = null;
+  await handler({ method: 'POST', body: { clientId: 'client-4', category: 'private', tier: 'deluxe', label: 'Deluxe', price: 1000, readyToBook: true } }, res());
+  check('unpaid "ready to book" from a web page makes no booking', bookingWrites().filter(c => c.method === 'POST').length === 0);
+  check('and the client is not marked booked', CLIENT.status !== 'booked', `(status ${CLIENT.status})`);
+  check('and no questionnaire goes out', !calls.some(c => JSON.stringify(c.body || '').includes('intake.html')));
 
   console.log(`\n${total - fails}/${total} passed`);
   process.exit(fails ? 1 : 0);

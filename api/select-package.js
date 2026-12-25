@@ -1,3 +1,4 @@
+import { isInternal } from '../lib/internal-key.js';
 import { hasGigOn, insertByDate, humanDate, prettyTime, gigLine, upsertGigLine } from '../lib/family-note-server.js';
 
 /**
@@ -51,7 +52,11 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') { res.status(200).end(); return; }
 
   try {
-    const { clientId, name, contact, category, tier, label, price, readyToBook, format, strollingDurationMinutes } = req.body;
+    const { clientId, name, contact, category, tier, label, price, readyToBook: askedToBook, format, strollingDurationMinutes } = req.body;
+    // Advance is mandatory (2026-12-25): only the Stripe webhook, after the deposit is paid, may confirm a booking.
+    // A web page asking to book without paying is recorded as a package choice and Shine is told they want to book.
+    const readyToBook = !!askedToBook && isInternal(req);
+    const wantsToBookUnpaid = !!askedToBook && !readyToBook;
     // Aura 2.0 hardening: clientId goes into Supabase filters, so only id characters are allowed (no &, =, commas: no query injection).
     if (clientId && !/^[A-Za-z0-9-]{1,64}$/.test(String(clientId))) { return res.status(400).json({ error: "Invalid link" }); }
 
@@ -220,7 +225,7 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         from: 'Shine Booking Assistant <shine@texasmentalist.com>',
         to: 'shinethementalist@gmail.com',
-        subject: readyToBook ? `🎯 ${notifyName} is ready to book!` : `${notifyName} selected the ${label} package`,
+        subject: readyToBook ? `🎯 ${notifyName} is ready to book!` : wantsToBookUnpaid ? `${notifyName} wants to book the ${label} (deposit not paid yet)` : `${notifyName} selected the ${label} package`,
         text: readyToBook
           ? `Great news!\n\n${notifyName} selected:\n${category === 'corporate' ? 'Corporate' : 'Private'} — ${label}\nPrice: $${price}${formatLine}\n\nContact: ${notifyContact}\n\nThey confirmed they're ready to book.${questionnaireNote}`
           : `${notifyName} selected:\n${category === 'corporate' ? 'Corporate' : 'Private'} — ${label}\nPrice: $${price}${formatLine}\n\nContact: ${notifyContact}\n\nThey chose "I need more time" — not ready to confirm yet. No questionnaire was sent.`

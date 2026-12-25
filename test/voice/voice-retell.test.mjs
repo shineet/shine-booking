@@ -159,7 +159,7 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
   out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'wedding' , paid_by: 'person', city: 'Austin' });
   assert.match(out, /only for private birthday/);
   out = await link({ package: 'deluxe', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Dallas' });
-  assert.match(out, /outside the Austin area/);
+  assert.match(out, /out of town Shine offers the Signature Experience or Premium only/);   // Deluxe in Dallas: Austin only
   out = await link({ package: 'cheap', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person' });
   assert.match(out, /only deluxe, deluxe30 or signature/);
   out = await link({ package: 'premium', date: '2027-03-06', name: 'Jenny', event_type: 'birthday party' , paid_by: 'person', city: 'Austin' });

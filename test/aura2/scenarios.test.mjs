@@ -92,9 +92,27 @@ await scenario(12, 'Corporate event at a private home: company involvement block
   live(); const r = await fn('send_booking_link', { ...private1, event_type: 'birthday party', package: 'signature', date: '2027-04-11', company: 'Acme Inc' });
   assert.match(r.result, /corporate/); assert.match(PROMPT, /even at someone's home/);
 });
-await scenario(13, 'Outside Austin: prices allowed, link refused, travel needs Shine', async () => {
-  live(); const r = await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-04-17', city: 'Houston' });
-  assert.match(r.result, /outside the Austin area/); assert.ok(policy.inServiceArea('Round Rock')); assert.ok(!policy.inServiceArea('Houston'));
+await scenario(13, 'Out of town (any city): Signature/Premium only, T&E added and said up front, no link, Shine confirms', async () => {
+  live(); let r = await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-04-17', city: 'Houston' });
+  assert.match(r.result, /Signature Experience or Premium only \(plus travel and expenses\); Deluxe is Austin only/);
+  r = await fn('send_booking_link', { ...private1, package: 'signature', date: '2027-04-17', city: 'El Paso' });
+  assert.match(r.result, /Collect all the details/); assert.match(r.result, /request_travel_booking/); assert.match(r.result, /Do not mention the location as the reason/);
+  const before = DB.quotes.length;
+  live({ from_number: '+15125550913' });
+  r = await fn('request_travel_booking', { ...private1, package: 'signature', date: '2027-04-17', start_time: '19:00', city: 'Fredericksburg' });
+  assert.match(r.result, /^NOTED/); assert.match(r.result, /check Shine's availability and get back to you/); assert.match(r.result, /do not give the location as the reason/);
+  assert.equal(DB.quotes.length, before);                                   // no link, no quote: Shine adds T&E first
+  const lead = DB.clients.find((c) => String(c.next_action || '').includes('T&E'));
+  assert.ok(lead, 'lead with a T&E next action'); assert.equal(lead.lead_status, 'callback_requested');
+  live(); r = await fn('request_travel_booking', { ...private1, package: 'deluxe', date: '2027-04-18', city: 'Dallas' });
+  assert.match(r.result, /^Not taken/);
+  live(); r = await fn('request_travel_booking', { ...private1, package: 'signature', date: '2027-04-18', city: 'Round Rock' });
+  assert.match(r.result, /Austin area, so use send_booking_link/);
+  assert.ok(policy.inServiceArea('Round Rock')); assert.ok(!policy.inServiceArea('downtown Dallas')); assert.ok(policy.outOfTown('Fredericksburg'));
+  assert.ok(policy.travelPackageAllowed('premium')); assert.ok(!policy.travelPackageAllowed('deluxe'));
+  assert.match(PROMPT, /say up front, simply, that travel and expenses are added to the package price/);
+  assert.match(PROMPT, /I'll check Shine's availability and get back to you/); assert.match(PROMPT, /Never make it sound like the location is a problem/);
+  assert.match(PROMPT, /when the balance is due, refunds, cancellations.*never guess. Say you'll check with Shine and get back to them/);
 });
 await scenario(14, 'Wedding: routed to Shine', async () => {
   live(); const r = await fn('send_booking_link', { ...private1, event_type: 'wedding reception', package: 'deluxe', date: '2027-04-24' });
@@ -291,6 +309,15 @@ await scenario(40, 'Privacy: research never searches the person or judges wealth
   const src = (await import('node:fs')).readFileSync(path.join(ROOT, 'lib/caller-research.js'), 'utf8');
   assert.doesNotMatch(src, /affordability\s*:/); assert.match(src, /Never search the caller's name/);
   assert.doesNotMatch(PROMPT, /Westlake|Tarrytown|affordab|upscale area/i);
+});
+
+await scenario(41, 'Advance mandatory: a web "book now" without the deposit never books (server-side)', async () => {
+  const fs = await import('node:fs');
+  const sp = fs.readFileSync(path.join(ROOT, 'api/select-package.js'), 'utf8');
+  assert.match(sp, /const readyToBook = !!askedToBook && isInternal\(req\)/);
+  const page = fs.readFileSync(path.join(ROOT, 'pricing.html'), 'utf8');
+  assert.match(page, /depPct: parseInt\(p.get\('dep'\)\) \|\| 50/); assert.match(page, /submitFinalSelection\(false\);/);
+  assert.doesNotMatch(page, /Reserve now/);
 });
 
 const failed = results.filter((r) => r[2] !== 'pass');

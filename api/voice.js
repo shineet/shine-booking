@@ -3,7 +3,7 @@ import { claudeText } from '../lib/claude-text.js';
 import { checkDate } from '../lib/availability.js';
 import { researchEvent, worthResearching, contextFor, noteFor } from '../lib/caller-research.js';
 import { createQuote, sweepQuotes, sbq } from '../lib/quotes.js';
-import { PACKAGES as POLICY_PACKAGES, POLICY_VERSION, eventEligible, inServiceArea, money, resolveLineMode, inBusinessHours, FOLLOWUP, FOLLOWUP_TEMPLATES, CALLBACK_WINDOWS } from '../lib/aura-policy.js';
+import { PACKAGES as POLICY_PACKAGES, POLICY_VERSION, eventEligible, inServiceArea, outOfTown, travelPackageAllowed, money, resolveLineMode, inBusinessHours, FOLLOWUP, FOLLOWUP_TEMPLATES, CALLBACK_WINDOWS } from '../lib/aura-policy.js';
 import { fromOutcome, canMove } from '../lib/lead-status.js';
 import { checkCall, reviewCall, REVIEW_FLAGS } from '../lib/call-quality.js';
 import { tokenValid } from '../lib/dashboard-token.js';
@@ -350,6 +350,7 @@ async function retellFn(body) {
   if (body?.name === 'send_booking_link') return sendBookingLink(c, body.args || {});
   if (body?.name === 'request_premium') return requestPremium(c, body.args || {});
   if (body?.name === 'request_callback') return requestCallback(c, body.args || {});
+  if (body?.name === 'request_travel_booking') return requestTravelBooking(c, body.args || {});
   if (body?.name === 'send_summary') return sendSummary(c, body.args || {});
   if (body?.name !== 'check_availability') return { result: 'Unknown function.' };
   // Event-context search (company or venue only) starts with the date check, in the background.
@@ -416,7 +417,10 @@ async function sendBookingLink(call, a) {
   if (!pkg || !pkg.auto) return { result: 'Not sent: only deluxe, deluxe30 or signature can be booked by link. Premium goes through request_premium.' };
   if (!eventEligible(type)) return { result: 'Not sent: online booking is only for private birthday, bachelorette and bachelor parties. Tell them Shine will call them back to plan it with them.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not sent: a company is involved, so this is a corporate event. No price or booking: tell them Shine will call them back.' };
-  if (!inServiceArea(city)) return { result: `Not sent: ${city || 'the city'} may be outside the Austin area, so Shine confirms travel first. Tell them Shine will confirm travel and then send the booking link. Use request_callback.` };
+  if (outOfTown(city)) return { result: travelPackageAllowed(key)
+    ? `Not sent: out-of-town bookings are confirmed by Shine first. Collect all the details, use request_travel_booking, then say: I'll check Shine's availability and get back to you. Do not mention the location as the reason.`
+    : `Not sent: out of town Shine offers the Signature Experience or Premium only (plus travel and expenses); Deluxe is Austin only. Tell them kindly and offer Signature.` };
+  if (!inServiceArea(city)) return { result: 'Not sent: ask which city or area the party is in first.' };
   if (last10(from).length !== 10) return { result: 'Not sent: no number to text. Tell them Shine will text the link.' };
   const n = linksSent.get(call.call_id) || 0;
   if (n >= 2) return { result: 'Already sent twice. Tell them to check their messages; Shine can resend it.' };
@@ -463,6 +467,42 @@ async function setLead(clientId, fields) {
     const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined));
     if (Object.keys(clean).length) await sbq(`clients?id=eq.${clientId}`, { method: 'PATCH', body: JSON.stringify(clean) });
   } catch (e) { console.error('voice lead fields', e.message); }
+}
+
+// Out of town (Shine 2026-12-25): Signature taken as a request; Shine adds travel and expenses, confirms and sends the link.
+const travelAsked = new Set();
+async function requestTravelBooking(call, a) {
+  const key = String(a.package || '');
+  const pkg = POLICY_PACKAGES[key];
+  const type = String(a.event_type || '').toLowerCase();
+  const date = String(a.date || '').trim();
+  const city = String(a.city || '').trim();
+  const from = call.from_number || '';
+  const tc = outOfTown(city);
+  if (!tc) return { result: inServiceArea(city) ? 'Not taken: this is in the Austin area, so use send_booking_link.' : 'Not taken: ask which city the party is in first.' };
+  if (!pkg || !travelPackageAllowed(key) || !pkg.auto) return { result: 'Not taken: outside Austin only the Signature Experience can be requested here; Premium goes through request_premium.' };
+  if (!eventEligible(type)) return { result: 'Not taken: only private birthday, bachelorette and bachelor parties. Tell them Shine will follow up to plan it with them.' };
+  if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will follow up.' };
+  if (travelAsked.has(call.call_id)) return { result: 'Already noted. Tell them you will check with Shine and confirm with them.' };
+  travelAsked.add(call.call_id);
+  const startTime = String(a.start_time || '').trim();
+  const avail = /^\d{4}-\d{2}-\d{2}$/.test(date) ? await checkDate(sb, date, { startTime, minutes: pkg.minutes }) : { status: 'unknown' };
+  const name = String(a.name || '').trim().slice(0, 60);
+  const honor = String(a.guest_of_honor || '').trim().slice(0, 60);
+  const note = `OUT OF TOWN booking request: ${pkg.name} ${money(pkg.price)} plus travel and expenses, in ${city}${startTime ? `, start ${startTime}` : ''}. Aura told them T&E is added and that you would get back with it. Date check: ${avail.status}.${honor ? ` Guest of honor: ${honor}.` : ''}`;
+  const job = (async () => {
+    const st = { f: { name, event_type: type, event_date: date, city: city.slice(0, 60), guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), notes: note,
+      email: /@/.test(String(a.email || '')) ? String(a.email).slice(0, 120) : undefined }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
+    const client = await saveLead(st, from).catch(() => null);
+    if (client?.id) await setLead(client.id, { lead_status: 'callback_requested', owner: 'shine', quoted_package: key, quoted_price: pkg.price, event_time: startTime || null,
+      next_action: `Work out T&E for ${city}, confirm ${pkg.name}${date ? ` on ${date}` : ''}, then send the link`, next_action_at: new Date().toISOString(), last_contact_at: new Date().toISOString() });
+    await pushShine('Out of town booking: add T&E', `${name || prettyNumber(from)}: ${pkg.name} ${money(pkg.price)} + T&E in ${city}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Aura said you would confirm.`, client?.id || null);
+  })().catch((e) => console.error('voice travel job', e.message));
+  const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
+  console.log('voice fn request_travel_booking', tc, date, avail.status);
+  if (avail.status === 'away' || avail.status === 'hold') return { result: `NOTED. Say: I'll check Shine's availability and get back to you. Never say what is on his calendar.` };
+  return { result: 'NOTED: Shine has the request. Say: I\'ll check Shine\'s availability and get back to you. Once confirmed they get the booking link (travel and expenses included), with a 50 percent deposit to reserve the date. Do not say it is booked, and do not give the location as the reason.' };
 }
 
 // A callback request. No calendar slots are configured (CALLBACK_WINDOWS is empty), so Aura never confirms a time:
