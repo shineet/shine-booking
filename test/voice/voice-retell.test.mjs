@@ -110,6 +110,27 @@ r = await run({ step: 'retell' }, { event: 'call_ended', call: { call_id: 'call_
 assert.match(r.body, /ignored/);
 console.log('ok 6 dedupe / foreign / spam / other events');
 
+// 7. Live-call date check: trusted only for a live call on our agent
+getCall = { call_id: 'call_abc1234567890', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business' } };
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, init = {}) => {
+  url = String(url);
+  if (url.includes('family_note')) return new Response(JSON.stringify([{ content: 'Jan 12 - Jan 15 Chicago trip (travel)\nJan 20 Magic show' }]), { status: 200 });
+  if (url.includes('/rest/v1/bookings?')) return new Response(JSON.stringify(url.includes('2027-03-06') ? [{ client_name: 'Jen', status: 'booked' }] : []), { status: 200 });
+  return realFetch(url, init);
+};
+const fn = async (date) => JSON.parse((await run({ step: 'fn' }, { name: 'check_availability', call: { call_id: 'call_abc1234567890' }, args: { date } }, { twilio: false })).body);
+assert.equal((await fn('2027-01-13')).status, 'away');
+assert.equal((await fn('2027-01-20')).status, 'hold');
+assert.equal((await fn('2027-03-06')).status, 'hold');
+assert.equal((await fn('2027-03-07')).status, 'free');
+getCall.call_status = 'ended';
+assert.equal((await fn('2027-03-07')).status, undefined);
+getCall.call_status = 'ongoing'; getCall.agent_id = 'agent_other';
+assert.equal((await fn('2027-03-07')).status, undefined);
+globalThis.fetch = realFetch;
+console.log('ok 7 live date check (away/hold/free, refused when not live or not ours)');
+
 // 7. Retell not configured: straight to Claude
 delete process.env.RETELL_API_KEY;
 console.log('all passed');

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { claudeText } from '../lib/claude-text.js';
+import { checkDate } from '../lib/availability.js';
 
 // The business number's phone line (+1 737-271-5308), 2026-12-23.
 //
@@ -287,6 +288,26 @@ async function claudeHello(base, from, known) {
   return gather(base, st, hello);
 }
 
+// A function Aura calls during a live call (Retell custom function). Only check_availability exists. The request
+// is trusted only if Retell says that call is live on our line agent right now.
+async function retellFn(body) {
+  const id = String(body?.call?.call_id || '');
+  if (!/^[\w-]{6,80}$/.test(id) || !RETELL_KEY) return { result: 'Not available right now. Take their details; Shine will confirm the date.' };
+  const c = await retell('GET', `/v2/get-call/${encodeURIComponent(id)}`, null, 4000).catch(() => null);
+  if (!c || c.agent_id !== RETELL_AGENT || !['ongoing', 'registered'].includes(c.call_status)) return { result: 'Not available right now. Take their details; Shine will confirm the date.' };
+  if (body?.name !== 'check_availability') return { result: 'Unknown function.' };
+  const date = String(body?.args?.date || '').trim();
+  const r = await checkDate(sb, date);
+  const say = {
+    away: 'AWAY: Shine is travelling and not available on that date. Tell them kindly, and ask if another date could work.',
+    hold: 'HOLD: Shine already has something on that date. Do not say what. Say you will pencil them in and Shine will confirm whether he can fit it in.',
+    free: 'FREE: Shine is free on that date. You may tell them he looks free that day.',
+    unknown: 'UNKNOWN: the calendar could not be checked. Do not say whether the date is free; Shine will confirm.',
+  }[r.status] || 'UNKNOWN';
+  console.log('voice fn check_availability', date, r.status);
+  return { result: say, status: r.status };
+}
+
 // call_analyzed from Retell: read the call back from Retell (never trust the posted body), then lead + text + push.
 async function retellDone(body) {
   if (body?.event !== 'call_analyzed') return 'ignored';
@@ -311,7 +332,8 @@ async function retellDone(body) {
   if (!f.notes && c.call_analysis?.call_summary) f.notes = String(c.call_analysis.call_summary).slice(0, 400);
   // Corporate details have no column of their own: they lead the notes line.
   const extra = [pick('company') && `Company: ${pick('company')}`, pick('venue_type') && `Venue type: ${pick('venue_type')}`,
-    pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`].filter(Boolean).join(' | ');
+    pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`,
+    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
   if (extra) f.notes = [extra, f.notes].filter(Boolean).join(' | ');
   const st = { f, h: turns.map((t) => [t.role === 'agent' ? 'a' : 'c', t.content]), c: c.metadata?.client_id || null, sid: rid, rid };
   await finish(st, from, null, 'Aura');
@@ -321,6 +343,12 @@ async function retellDone(body) {
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'text/xml');
   if (req.method !== 'POST') { res.status(405).send(twiml('')); return; }
+  if (req.query.step === 'fn') {
+    res.setHeader('Content-Type', 'application/json');
+    try { res.status(200).send(JSON.stringify(await retellFn(req.body || {}))); }
+    catch (e) { console.error('voice fn', e.message); res.status(200).send(JSON.stringify({ result: 'UNKNOWN: the calendar could not be checked. Shine will confirm the date.' })); }
+    return;
+  }
   if (req.query.step === 'retell') {
     res.setHeader('Content-Type', 'application/json');
     try { const r = await retellDone(req.body || {}); res.status(200).send(JSON.stringify({ ok: true, r })); }
