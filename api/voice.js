@@ -433,7 +433,7 @@ async function retellDone(body) {
   // Corporate details have no column of their own: they lead the notes line.
   const extra = [pick('company') && `Company: ${pick('company')}`, pick('venue_type') && `Venue type: ${pick('venue_type')}`,
     pick('event_format') && `Format: ${pick('event_format')}`, pick('performance_wanted') && `Wants: ${pick('performance_wanted')}`,
-    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('quote') && `Quote: ${pick('quote')}`, pick('guest_of_honor') && `For: ${pick('guest_of_honor')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
+    pick('client_kind') && `Kind: ${pick('client_kind')}`, pick('quote') && `Quote: ${pick('quote')}`, pick('interest') && `Interest: ${pick('interest')}`, pick('heard_from') && `Heard from: ${pick('heard_from')}`, pick('guest_of_honor') && `For: ${pick('guest_of_honor')}`, pick('date_status') && pick('date_status') !== 'unchecked' && `Date check: ${pick('date_status')}`].filter(Boolean).join(' | ');
   if (extra) f.notes = [extra, f.notes].filter(Boolean).join(' | ');
   const noDash = (x) => String(x).replace(/\s*[—–]\s*/g, ', ');
   for (const k of Object.keys(f)) f[k] = noDash(f[k]);
