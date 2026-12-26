@@ -143,6 +143,8 @@
   }
   .shot:active { background: var(--line); }
   .shot.busy { color: var(--muted); border-style: solid; }
+  .shots { display: flex; gap: 8px; }
+  .shots .shot { flex: 1; }
   #a2hs {
     background: var(--card); border: 1px solid var(--accent); border-radius: 14px;
     padding: 12px 14px; margin: 0 0 14px; font-size: 14px;
@@ -278,10 +280,18 @@
          the receipt fills the amount, what it was and the day;
          who paid and who is splitting stay yours, because a receipt does not
          know either and those are what the split turns on. -->
-    <label for="e-photo" class="shot" id="e-shot-label">
-      <span id="e-shot-text">📷  Photograph the receipt</span>
-    </label>
+    <!-- Two doors to the same reader: the camera for a receipt in hand, and
+         the photo library for one already photographed. capture= is what
+         forces the camera, so the library input leaves it off. -->
+    <div class="shots">
+      <label for="e-photo" class="shot" id="e-shot-label">
+        <span id="e-shot-text">📷  Take a photo</span>
+      </label>
+      <label for="e-lib" class="shot" id="e-lib-label">🖼  From Photos</label>
+    </div>
     <input id="e-photo" type="file" accept="image/*" capture="environment"
+           style="display:none" onchange="readReceipt(this)">
+    <input id="e-lib" type="file" accept="image/*"
            style="display:none" onchange="readReceipt(this)">
     <div class="err" id="e-shot-note" style="color:var(--muted)"></div>
     <div class="row">
@@ -1057,9 +1067,10 @@ function closeExpense() {
 function resetShot() {
   const l = document.getElementById('e-shot-label');
   l.classList.remove('busy');
-  document.getElementById('e-shot-text').textContent = '📷  Photograph the receipt';
+  document.getElementById('e-shot-text').textContent = '📷  Take a photo';
   document.getElementById('e-shot-note').textContent = '';
   document.getElementById('e-photo').value = '';
+  document.getElementById('e-lib').value = '';
 }
 
 /// Shrink the photo before it ever leaves the phone.
@@ -1099,7 +1110,7 @@ async function readReceipt(input) {
   const text = document.getElementById('e-shot-text');
   const note = document.getElementById('e-shot-note');
   label.classList.add('busy');
-  text.textContent = 'Reading the receipt…';
+  text.textContent = 'Reading…';
   note.textContent = '';
 
   try {
@@ -1137,7 +1148,7 @@ async function readReceipt(input) {
     }
 
     label.classList.remove('busy');
-    text.textContent = '📷  Photograph a different receipt';
+    text.textContent = '📷  Try another';
     note.style.color = 'var(--muted)';
     // Two things are said plainly: check it, and anything the model was
     // unsure about. A number read off a photograph should never look as
