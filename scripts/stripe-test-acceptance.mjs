@@ -15,7 +15,9 @@ if (!offline) {
   globalThis.fetch = (url, init) => (String(url).includes('api.stripe.com') ? realFetch(url, init) : fake(url, init));
   process.env.STRIPE_SECRET_KEY = key;
 }
-world.now = Date.now();
+// The fake world froze Date at Feb 2027; Stripe checks expiry against the real clock, so run on real time.
+const realNow = () => Math.round(performance.timeOrigin + performance.now());
+world.now = realNow();
 const date = new Date(Date.now() + 120 * 86400e3).toISOString().slice(0, 10);
 const crypto = await import('node:crypto');
 // The webhook is simulated locally, signed with the test world's own secret, exactly as Stripe signs it.
@@ -39,17 +41,18 @@ console.log(`2. Pay this TEST checkout with card 4242 4242 4242 4242:\n   ${co.j
 let s;
 if (offline) { s = STRIPE.created.at(-1); s.payment_status = 'paid'; }
 else {
-  const until = Date.now() + 10 * 60e3;
+  const until = realNow() + 10 * 60e3;
   for (;;) {
+    world.now = realNow();
     s = await retrieveSession(id);
     if (s.payment_status === 'paid') break;
-    if (Date.now() > until) { console.error('Not paid within 10 minutes; stopping. Nothing was booked.'); process.exit(1); }
+    if (realNow() > until) { console.error('Not paid within 10 minutes; stopping. Nothing was booked.'); process.exit(1); }
     await new Promise((r) => setTimeout(r, 5000));
   }
 }
 assert.equal(s.amount_total, 75000, 'Stripe charged the server price'); assert.equal(s.currency, 'usd');
 assert.equal(s.livemode, offline ? undefined : false, 'test mode only');
-world.now = Date.now();
+world.now = realNow();
 const a = await hook(s.id), b = await hook(s.id);              // delivered twice, as Stripe may
 assert.equal(a.status, 200); assert.equal(b.status, 200);
 assert.equal(DB.bookings.length, 1, 'one booking'); assert.equal(DB.quotes.at(-1).status, 'booked');
