@@ -318,8 +318,8 @@ async function registerRetell(from, known, mode = 'available') {
   const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
   // Aura 2.0 greeting (Shine 2026-12-25): transparent that she is an A.I., premium and welcoming.
   const greeting = first
-    ? `Hi ${first}, welcome back to Shine the Mentalist! It's Aura, Shine's A.I. booking assistant, and this call is recorded so Shine has your details. How can I help you today?`
-    : `Hi, thanks for calling Shine the Mentalist! I'm Aura, Shine's A.I. booking assistant, and this call is recorded so Shine has your details. Who am I speaking with?`;
+    ? `Hi ${first}, welcome back! I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?`
+    : `Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?`;
   const knownText = known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '';
   try {
     const c = await retell('POST', '/v2/register-phone-call', {
@@ -425,8 +425,8 @@ async function sendBookingLink(call, a) {
   if (!eventEligible(type)) return { result: 'Not sent: online booking is only for private birthday, bachelorette and bachelor parties. Tell them Shine will call them back to plan it with them.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not sent: a company is involved, so this is a corporate event. No price or booking: tell them Shine will call them back.' };
   if (outOfTown(city)) return { result: travelPackageAllowed(key)
-    ? `Not sent: out-of-town bookings are confirmed by Shine first. Collect all the details, use request_travel_booking, then say: I'll check Shine's availability and get back to you. Do not mention the location as the reason.`
-    : `Not sent: out of town Shine offers the Signature Experience or Premium only (plus travel and expenses); Deluxe is Austin only. Tell them kindly and offer Signature.` };
+    ? `Not sent: out-of-town bookings are confirmed by Shine first. Give the Signature price (travel expenses may apply, which Shine confirms). If they are receptive, offer to have Shine confirm his availability and send the exact quote; only if they say yes, use request_travel_booking with permission "yes". Do not mention the location as the reason.`
+    : `Not sent: out of town Shine offers the Signature Experience or Premium only (travel expenses may apply, Shine confirms); Deluxe is Austin only. Tell them kindly and offer Signature.` };
   if (!inServiceArea(city)) return { result: 'Not sent: ask which city or area the party is in first.' };
   if (last10(from).length !== 10) return { result: 'Not sent: no number to text. Tell them Shine will text the link.' };
   const n = linksSent.get(call.call_id) || 0;
@@ -523,7 +523,7 @@ function dateGate(a) {
   return checkEventDate({ date: String(a.date || '').trim(), weekday_said: a.weekday_said, date_said: a.date_said, start_time: String(a.start_time || '').trim(), time_said: a.time_said }, new Date());
 }
 
-// Out of town (Shine 2026-12-25): Signature taken as a request; Shine adds travel and expenses, confirms and sends the link.
+// Out of town (Shine 2026-12-25, travel wording 2026-12-27): Signature taken as a request; travel expenses MAY apply, Shine decides, confirms and sends the link.
 async function requestTravelBooking(call, a) {
   const key = String(a.package || '');
   const pkg = POLICY_PACKAGES[key];
@@ -536,28 +536,31 @@ async function requestTravelBooking(call, a) {
   if (!pkg || !travelPackageAllowed(key) || !pkg.auto) return { result: 'Not taken: outside Austin only the Signature Experience can be requested here; Premium goes through request_premium.' };
   if (!eventEligible(type)) return { result: 'Not taken: only private birthday, bachelorette and bachelor parties. Tell them Shine will follow up to plan it with them.' };
   if (String(a.paid_by || '') !== 'person' || String(a.company || '').trim()) return { result: 'Not taken: a company is involved, so this is corporate. No price: tell them Shine will follow up.' };
+  // 2.1.0: only with the caller's yes to Shine sending the exact quote (a pricing-only caller gets no task and no contact).
+  if (String(a.permission || '') !== 'yes') return { result: 'Not taken: first ask whether they would like Shine to confirm his availability and send an exact quote. Only if they say yes, use this with permission "yes".' };
+  const contact = ['text', 'call', 'email'].includes(String(a.contact_method || '')) ? String(a.contact_method) : '';
   if (date) { const g = dateGate(a); if (!g.ok) return { result: clarifyResult(g) }; }
   const startTime = String(a.start_time || '').trim();
   const avail = /^\d{4}-\d{2}-\d{2}$/.test(date) ? await checkDate(sb, date, { startTime, minutes: pkg.minutes }) : { status: 'unknown' };
   const name = String(a.name || '').trim().slice(0, 60);
   const honor = String(a.guest_of_honor || '').trim().slice(0, 60);
-  const note = `OUT OF TOWN booking request: ${pkg.name} ${money(pkg.price)} plus travel and expenses, in ${city}${startTime ? `, start ${startTime}` : ''}. Aura told them T&E is added and that you would get back with it. Date check: ${avail.status}.${honor ? ` Guest of honor: ${honor}.` : ''}`;
+  const note = `OUT OF TOWN quote requested: ${pkg.name} ${money(pkg.price)} (Aura said travel expenses MAY apply, you confirm), in ${city}${date ? `, ${date}` : ', no date yet'}${startTime ? `, start ${startTime}` : ''}. They agreed to you confirming availability and sending the exact quote${contact ? ` by ${contact}` : ''}. Date check: ${avail.status}.${honor ? ` Guest of honor: ${honor}.` : ''}`;
   const job = (async () => {
     const st = { f: { name, event_type: type, event_date: date, city: city.slice(0, 60), guests: String(a.guests || '').replace(/[^\d-]/g, '').slice(0, 9), notes: note,
       email: /@/.test(String(a.email || '')) ? String(a.email).slice(0, 120) : undefined }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
     const client = await saveLead(st, from).catch(() => null);
-    if (client?.id) await setLead(client.id, { lead_status: 'callback_requested', owner: 'shine', quoted_package: key, quoted_price: pkg.price, event_time: startTime || null,
-      next_action: `Work out T&E for ${city}, confirm ${pkg.name}${date ? ` on ${date}` : ''}, then send the link`, next_action_at: new Date().toISOString(), last_contact_at: new Date().toISOString() });
+    if (client?.id) await setLead(client.id, { lead_status: 'qualified', owner: 'shine', quoted_package: key, quoted_price: pkg.price, event_time: startTime || null,
+      next_action: `Confirm availability${date ? ` for ${date}` : ''} and send the exact quote (any travel expenses are your call) for ${city}${contact ? ` by ${contact}` : ''}`, next_action_at: new Date().toISOString(), last_contact_at: new Date().toISOString() });
     if (client?.id) await setLeadClass(client.id, 'travel');
     const seen = await upsertRequest(call, 'travel', { client_id: client?.id || null, phone: from, topic: note.slice(0, 200), slot_start: null });
     if (seen === 'updated') return;
-    await pushShine('Out of town booking: add T&E', `${name || prettyNumber(from)}: ${pkg.name} ${money(pkg.price)} + T&E in ${city}${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}. Aura said you would confirm.`, client?.id || null);
+    await pushShine('Out of town quote requested', `${name || prettyNumber(from)}: ${pkg.name} ${money(pkg.price)} in ${city} (travel: your call)${date ? `, ${humanDay(date)}` : ''}${avail.status !== 'free' ? ` (date ${avail.status})` : ''}${contact ? `, wants it by ${contact}` : ''}. Aura said you would confirm.`, client?.id || null);
   })().catch((e) => console.error('voice travel job', e.message));
   const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
   if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
   console.log('voice fn request_travel_booking', tc, date, avail.status);
-  if (avail.status === 'away' || avail.status === 'hold') return { result: `NOTED. Say: I'll check Shine's availability and get back to you. Never say what is on his calendar.` };
-  return { result: 'NOTED: Shine has the request. Say: I\'ll check Shine\'s availability and get back to you. Once confirmed they get the booking link (travel and expenses included), with a 50 percent deposit to reserve the date. Do not say it is booked, and do not give the location as the reason.' };
+  if (avail.status === 'away' || avail.status === 'hold') return { result: `NOTED. Say: I'll have Shine confirm his availability and send you the exact quote. Never say what is on his calendar.` };
+  return { result: 'NOTED: Shine has the request. Say: I\'ll have Shine confirm his availability and send you the exact quote. Do not say the date is free or booked, do not say travel expenses will or will not be added, do not give a travel figure or a response time, and do not give the location as the reason.' };
 }
 
 // A callback request. No calendar slots are configured (CALLBACK_WINDOWS is empty), so Aura never confirms a time:
@@ -705,22 +708,28 @@ async function retellDone(body) {
   // A readable text for Shine (2026-12-24: the one-line "a | b | c" text was hard to read).
   const tools = (c.transcript_with_tool_calls || []).filter((t) => t.role === 'tool_call_result' || t.role === 'tool_call_invocation');
   const done = (name, ok) => tools.some((t, i) => t.role === 'tool_call_invocation' && t.name === name && tools.slice(i + 1).some((r) => r.role === 'tool_call_result' && String(r.content || '').includes(ok)));
-  const premium = done('request_premium', 'NOTED'), linkSent = done('send_booking_link', 'SENT'), callback = done('request_callback', 'REQUESTED');
+  const premium = done('request_premium', 'NOTED'), linkSent = done('send_booking_link', 'SENT'), callback = done('request_callback', 'REQUESTED'), quoteReq = done('request_travel_booking', 'NOTED');
   st.card = noDash(retellCard({ f, from, pick, premium, linkSent }));
   // DND: Shine is not disturbed for routine calls; Premium, corporate and callbacks still alert. Everything is in the app.
   const mode = c.metadata?.mode || 'available';
-  const important = premium || callback || pick('client_kind') === 'corporate' || linkSent;
+  const important = premium || callback || quoteReq || pick('client_kind') === 'corporate' || linkSent;
   const client = await finish(st, from, null, 'Aura', { quiet: mode === 'dnd' && !important });
   // Aura 2.0 records (silent no-ops until the migration has run).
-  const outcome = pick('outcome') || (linkSent ? 'link_sent' : premium ? 'premium' : callback ? 'callback' : pick('client_kind') === 'corporate' ? 'corporate' : 'info');
-  const ls = fromOutcome(outcome, { linkSent, premium, callback, corporate: pick('client_kind') === 'corporate', dateStatus: pick('date_status') });
+  // 2.1.0: the tools decide callback / quote_requested, never the summary alone (a pricing-only caller is not a callback).
+  let outcome = pick('outcome') || (linkSent ? 'link_sent' : premium ? 'premium' : callback ? 'callback' : quoteReq ? 'quote_requested' : pick('client_kind') === 'corporate' ? 'corporate' : 'info');
+  if (outcome === 'callback' && !callback) outcome = quoteReq ? 'quote_requested' : 'info';
+  if (outcome === 'quote_requested' && !quoteReq) outcome = callback ? 'callback' : 'info';
+  const ls = fromOutcome(outcome, { linkSent, premium, callback, quoteReq, corporate: pick('client_kind') === 'corporate', dateStatus: pick('date_status') });
   if (client?.id) await setLead(client.id, { ...Object.fromEntries(Object.entries(ls).filter(([, v]) => v !== null)), interest: pick('interest') || undefined,
     recommended_package: pick('recommended_package') || undefined, outcome, objections: pick('objections') ? pick('objections').split(/\s*;\s*/).slice(0, 8) : undefined,
     lost_reason: pick('lost_reason') || undefined, lost_reason_source: pick('lost_reason') ? (pick('lost_reason_source') || 'inferred') : undefined, last_contact_at: new Date().toISOString() });
   const toolLog = (c.transcript_with_tool_calls || []).filter((t) => t.role === 'tool_call_result').map((t) => ({ name: (tools.find((x) => x.role === 'tool_call_invocation' && x.tool_call_id === t.tool_call_id) || {}).name || '', ok: !/^(Not sent|Not taken|Not available|Unknown)/.test(String(t.content || '')) && !/UNKNOWN/.test(String(t.content || '')), result: String(t.content || '').slice(0, 120) }));
   const det = checkCall(turns.map((t) => ({ role: t.role, content: String(t.content) })), toolLog, { disconnection: c.disconnection_reason, now: c.start_timestamp ? new Date(c.start_timestamp) : new Date() });
   const corporate = pick('client_kind') === 'corporate';
-  if (client?.id) await setLeadClass(client.id, corporate ? 'corporate' : premium ? 'premium' : 'private');
+  // An out-of-town private inquiry stays visible as a sales opportunity (lead class travel) even with no name or request;
+  // no task and no alert unless they asked for one.
+  const awayLead = !corporate && !premium && outOfTown(pick('city'));
+  if (client?.id) await setLeadClass(client.id, corporate ? 'corporate' : premium ? 'premium' : awayLead ? 'travel' : 'private');
   if (corporate && client?.id) {
     const seen = await upsertRequest({ call_id: id }, 'corporate', { client_id: client.id, phone: from, topic: (pick('notes') || pick('event_type') || 'Corporate inquiry').slice(0, 200) });
     if (seen === 'nolog') console.log('voice corporate request not stored (table missing)');
@@ -1103,7 +1112,7 @@ export async function analytics({ from, to }, deps = {}) {
 }
 
 // ---- Needs your attention ------------------------------------------------------------------------------------------
-const REQUEST_TITLES = { callback: 'Call back', premium: 'Premium quote to send', travel: 'Out of town: add T&E and confirm', corporate: 'Corporate inquiry' };
+const REQUEST_TITLES = { callback: 'Call back', premium: 'Premium quote to send', travel: 'Out of town: confirm date and quote', corporate: 'Corporate inquiry' };
 export async function attention() {
   const reqs = await sbq('callbacks?status=eq.requested&select=id,kind,client_id,call_id,requested_window,topic,phone,created_at&order=created_at.desc&limit=100').catch(() => []);
   const ids = [...new Set(reqs.map((r) => r.client_id).filter(Boolean))];

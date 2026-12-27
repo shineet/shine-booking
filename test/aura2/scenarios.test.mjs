@@ -100,26 +100,31 @@ await scenario(12, 'Corporate event at a private home: company involvement block
   live(); const r = await fn('send_booking_link', { ...private1, event_type: 'birthday party', package: 'signature', date: '2027-04-11', company: 'Acme Inc' });
   assert.match(r.result, /corporate/); assert.match(PROMPT, /even at someone's home/);
 });
-await scenario(13, 'Out of town (any city): Signature/Premium only, T&E added and said up front, no link, Shine confirms', async () => {
+await scenario(13, 'Out of town (any city): Signature/Premium only, travel may apply (Shine confirms), no link, request only with their yes', async () => {
   live(); let r = await fn('send_booking_link', { ...private1, package: 'deluxe', date: '2027-04-17', city: 'Houston' });
-  assert.match(r.result, /Signature Experience or Premium only \(plus travel and expenses\); Deluxe is Austin only/);
+  assert.match(r.result, /Signature Experience or Premium only \(travel expenses may apply, Shine confirms\); Deluxe is Austin only/);
   r = await fn('send_booking_link', { ...private1, package: 'signature', date: '2027-04-17', city: 'El Paso' });
-  assert.match(r.result, /Collect all the details/); assert.match(r.result, /request_travel_booking/); assert.match(r.result, /Do not mention the location as the reason/);
+  assert.match(r.result, /only if they say yes, use request_travel_booking/); assert.match(r.result, /Do not mention the location as the reason/);
   const before = DB.quotes.length;
   live({ from_number: '+15125550913' });
   r = await fn('request_travel_booking', { ...private1, package: 'signature', date: '2027-04-17', start_time: '19:00', city: 'Fredericksburg' });
-  assert.match(r.result, /^NOTED/); assert.match(r.result, /check Shine's availability and get back to you/); assert.match(r.result, /do not give the location as the reason/);
-  assert.equal(DB.quotes.length, before);                                   // no link, no quote: Shine adds T&E first
-  const lead = DB.clients.find((c) => String(c.next_action || '').includes('T&E'));
-  assert.ok(lead, 'lead with a T&E next action'); assert.equal(lead.lead_status, 'callback_requested');
-  live(); r = await fn('request_travel_booking', { ...private1, package: 'deluxe', date: '2027-04-18', city: 'Dallas' });
+  assert.match(r.result, /^Not taken: first ask whether they would like Shine/);   // no yes, no request
+  assert.equal(DB.callbacks.filter((x) => x.kind === 'travel').length, 0);
+  r = await fn('request_travel_booking', { ...private1, package: 'signature', date: '2027-04-17', start_time: '19:00', city: 'Fredericksburg', permission: 'yes', contact_method: 'text' });
+  assert.match(r.result, /^NOTED/); assert.match(r.result, /confirm his availability and send you the exact quote/); assert.match(r.result, /do not say travel expenses will or will not be added/); assert.match(r.result, /do not give the location as the reason/);
+  assert.equal(DB.quotes.length, before);                                   // no link, no quote: Shine confirms first
+  const lead = DB.clients.find((c) => String(c.next_action || '').includes('send the exact quote'));
+  assert.ok(lead, 'lead with a quote next action'); assert.equal(lead.lead_status, 'qualified'); assert.match(lead.next_action, /by text/);
+  live(); r = await fn('request_travel_booking', { ...private1, package: 'deluxe', date: '2027-04-18', city: 'Dallas', permission: 'yes' });
   assert.match(r.result, /^Not taken/);
-  live(); r = await fn('request_travel_booking', { ...private1, package: 'signature', date: '2027-04-18', city: 'Round Rock' });
+  live(); r = await fn('request_travel_booking', { ...private1, package: 'signature', date: '2027-04-18', city: 'Round Rock', permission: 'yes' });
   assert.match(r.result, /Austin area, so use send_booking_link/);
   assert.ok(policy.inServiceArea('Round Rock')); assert.ok(!policy.inServiceArea('downtown Dallas')); assert.ok(policy.outOfTown('Fredericksburg'));
   assert.ok(policy.travelPackageAllowed('premium')); assert.ok(!policy.travelPackageAllowed('deluxe'));
-  assert.match(PROMPT, /say up front, simply, that travel and expenses are added to the package price/);
-  assert.match(PROMPT, /I'll check Shine's availability and get back to you/); assert.match(PROMPT, /Never make it sound like the location is a problem/);
+  assert.match(PROMPT, /Depending on the arrangements, additional travel expenses may apply, which Shine will confirm/);
+  assert.match(PROMPT, /never say they will definitely be added, that they are mandatory, that travel is included, or that they will be waived/);
+  assert.doesNotMatch(PROMPT, /plus travel and expenses|travel and expenses are added/);
+  assert.match(PROMPT, /I'll have Shine confirm his availability and send you the exact quote/); assert.match(PROMPT, /Never make it sound like the location is a problem/);
   assert.match(PROMPT, /cancelling 5 to 9 days before, moving the date, refunds.*never guess. Say "I'll have Shine confirm that with you"/);
 });
 await scenario(14, 'Wedding: routed to Shine', async () => {
@@ -392,7 +397,7 @@ await scenario(42, 'Dates: weekday that does not match (call 8), AM/PM, past and
   assert.match(r.result, /in the morning or/); assert.equal(DB.quotes.length, 0);
   r = await fn('request_premium', { ...private1, date: '2026-12-01' }); assert.match(r.result, /already passed/);
   r = await fn('check_availability', { date_said: 'next Saturday' }); assert.equal(r.status, 'clarify'); assert.match(r.result, /February 6, 2027 or Saturday, February 13, 2027/);
-  r = await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-02-30' }); assert.match(r.result, /not a real date/);
+  r = await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-02-30', permission: 'yes' }); assert.match(r.result, /not a real date/);
   const flags = checkCall([{ role: 'agent', content: 'Lovely, Saturday, March 28th, 2027 at 7.' }], [], { now: new Date(world.now) }).flags;
   assert.ok(flags.some((f) => f.startsWith('incorrect_date_confirmation')));
   assert.match(PROMPT, /say the date back with its weekday/); assert.ok(TOOLS.find((t) => t.name === 'send_booking_link').parameters.properties.weekday_said);
@@ -466,8 +471,8 @@ await scenario(48, 'Premium and corporate stay classified whatever happens later
   assert.equal(DB.callbacks.filter((x) => x.kind === 'premium').length, 1);
   const cb = DB.callbacks.filter((x) => x.kind === 'callback'); assert.equal(cb.length, 1); assert.equal(cb[0].requested_window, 'tomorrow morning');
   live({ from_number: '+15125550481' });
-  await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-10-09', start_time: '19:00' });
-  await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-10-09', start_time: '19:00' });
+  await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-10-09', start_time: '19:00', permission: 'yes' });
+  await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Dallas', date: '2027-10-09', start_time: '19:00', permission: 'yes' });
   assert.equal(DB.callbacks.filter((x) => x.kind === 'travel').length, 1);
   // Corporate, from the end-of-call summary, then a later private-sounding call: still corporate.
   world.retellCall = { call_id: 'call_corp000001', agent_id: 'agent_line', call_status: 'ended', metadata: { line: 'business' }, from_number: '+15125550482',
@@ -511,7 +516,7 @@ await scenario(51, 'Needs your attention: token required; callbacks, Premium, ou
   assert.equal((await call(voice, { query: { step: 'attention' }, body: { token: 'nope' } })).status, 401);
   live({ from_number: '+15125550510' }); await fn('request_callback', { name: 'Al', preferred_time: 'evening' });
   live({ from_number: '+15125550511' }); await fn('request_premium', { ...private1, date: '2027-11-06' });
-  live({ from_number: '+15125550512' }); await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Houston', date: '2027-11-13', start_time: '19:00' });
+  live({ from_number: '+15125550512' }); await fn('request_travel_booking', { ...private1, package: 'signature', city: 'Houston', date: '2027-11-13', start_time: '19:00', permission: 'yes' });
   DB.aura_calls.push({ call_id: 'call_flag01', needs_review: true, quality_score: 55, flags: ['incorrect_pricing:900'], created_at: new Date(world.now).toISOString(), transcript: 'Aura: nine hundred' });
   const a = (await call(voice, { query: { step: 'attention' }, body: { token: makeToken() } })).json;
   assert.deepEqual(Object.keys(a.counts).sort(), ['call_review', 'callback', 'premium', 'travel']);
@@ -595,7 +600,7 @@ await scenario(55, 'Prompt: questionnaire after booking, no promised reactions, 
   assert.doesNotMatch(PROMPT, /It's something everyone there remembers/);
   assert.match(PROMPT, /never promise a particular effect, feature or extra: Shine decides what goes into each Premium show/);
   assert.match(PROMPT, /deposit secures the date and is non-refundable; the balance is due no later than the day of the show, before it starts/);
-  assert.match(PROMPT, /Say each commitment once/); assert.match(PROMPT, /To book you need: their full name/);
+  assert.match(PROMPT, /Say each commitment once/); assert.match(PROMPT, /To send a booking link you need: their full name/);
   assert.match(PROMPT, /confirmed only when the 50 percent deposit is paid on that link AND they receive the confirmation/);
 });
 
@@ -709,7 +714,7 @@ await scenario(61, 'Transcript retention: unreviewed flagged calls and open paym
 });
 await scenario(62, 'Prompt and greeting: recording notice, speak-to-Shine, out of town never checks dates, no upselling a chosen package', async () => {
   resetWorld(); await twilio({}, { From: '+15125550620', CallSid: 'CA620' });
-  assert.match(world.retellCallsSeen.at(-1)?.retell_llm_dynamic_variables?.greeting || '', /A\.I\. booking assistant, and this call is recorded/);
+  assert.match(world.retellCallsSeen.at(-1)?.retell_llm_dynamic_variables?.greeting || '', /^Hi, I'm Aura, Shine the Mentalist's A\.I\. booking assistant\. This call is recorded so Shine has your details\. How can I help\?$/);
   assert.match(PROMPT, /If they ask to speak with Shine himself, do not sell or qualify/);
   assert.match(PROMPT, /Do not use check_availability out of town and never say whether the date is free/);
   assert.match(PROMPT, /already chosen a package that fits, or told you their budget, go with it: no upselling/);

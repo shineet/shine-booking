@@ -35,10 +35,11 @@ const llmBody = {
   general_prompt: PROMPT,
   begin_message: '{{greeting}}',
   start_speaker: 'agent',
+  allow_begin_message_interruption: false,   // 2.1.0: the short greeting (A.I. identity + recording notice) is always heard; interruptions stay on after it
   model: MODEL,
   general_tools: TOOLS,
   default_dynamic_variables: {
-    greeting: "Hi, thanks for calling Shine the Mentalist! I'm Aura, Shine's A.I. booking assistant. I'd love to help you plan something special. Who am I speaking with?",
+    greeting: "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?",
     weekday: '', today: '', caller_number: 'unknown', known_client: '',
   },
 };
