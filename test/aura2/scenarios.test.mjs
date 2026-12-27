@@ -716,7 +716,7 @@ await scenario(62, 'Prompt and greeting: recording notice, speak-to-Shine, out o
   resetWorld(); await twilio({}, { From: '+15125550620', CallSid: 'CA620' });
   assert.match(world.retellCallsSeen.at(-1)?.retell_llm_dynamic_variables?.greeting || '', /^Hi, I'm Aura, Shine the Mentalist's A\.I\. booking assistant\. This call is recorded so Shine has your details\. How can I help\?$/);
   assert.match(PROMPT, /If they ask to speak with Shine himself, do not sell or qualify/);
-  assert.match(PROMPT, /Do not use check_availability out of town and never say whether the date is free/);
+  assert.match(PROMPT, /Out of town, once they give a date, use check_availability with the city so you know whether Shine already has a commitment; follow its result, and never say the date is free/);
   assert.match(PROMPT, /already chosen a package that fits, or told you their budget, go with it: no upselling/);
   assert.match(PROMPT, /Cancelling 10 or more days before the event costs nothing beyond the deposit; cancelling fewer than 5 days before means the full fee is due/);
   assert.match(PROMPT, /Signature Experience, fifteen hundred dollars, 60 minutes/); assert.match(PROMPT, /Deluxe Show, one thousand dollars, 45 minutes/);

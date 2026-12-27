@@ -174,6 +174,25 @@ await t(22, 'Date already taken: flagged first, never high priority, Shine decid
   assert.ok(!JSON.stringify(a).includes('Other client'), 'the other client is not copied');
 });
 
+await t(23, 'Out of town: a taken date is caught on the call, a free date is never promised, the other gig never named', async () => {
+  reset(); DB.bookings.push({ id: 'b10', client_id: crypto.randomUUID(), client_name: 'Other client', event_type: 'birthday', status: 'booked', event_date: '2028-03-18' });
+  live({ from_number: '+18083412528' });
+  const taken = await fn('check_availability', { date: '2028-03-18', start_time: '20:00', date_said: 'March eighteenth', time_said: '8 pm', city: 'San Antonio', event_type: 'birthday' });
+  // Like the real 23 Jan gig: booked, no start time on file, so it may clash and Shine checks
+  assert.match(taken.result, /^HOLD: something is already on Shine/); assert.doesNotMatch(JSON.stringify(taken), /Other client/);
+  DB.family_note[0].content = 'Nov 10 - Nov 12 Chicago trip (travel)';
+  const away = await fn('check_availability', { date: '2027-11-11', start_time: '20:00', date_said: 'November eleventh', time_said: '8 pm', city: 'San Antonio', event_type: 'birthday' });
+  assert.match(away.result, /^TAKEN: Shine already has a commitment/); assert.doesNotMatch(away.result, /Chicago/);
+  const free = await fn('check_availability', { date: '2028-03-25', start_time: '20:00', date_said: 'March twenty fifth', time_said: '8 pm', city: 'San Antonio', event_type: 'birthday' });
+  assert.match(free.result, /^NOTED: do not say whether the date is free/); assert.doesNotMatch(free.result, /FREE/);
+  const austin = await fn('check_availability', { date: '2028-03-25', start_time: '20:00', date_said: 'March twenty fifth', time_said: '8 pm', city: 'Austin', event_type: 'birthday' });
+  assert.match(austin.result, /^FREE/);
+  DB.family_note[0].content = 'Dec 6 - Dec 9 San Antonio trip (travel)';
+  const inCity = await fn('check_availability', { date: '2027-12-07', start_time: '20:00', date_said: 'December seventh', time_said: '8 pm', city: 'San Antonio', event_type: 'birthday' });
+  assert.match(inCity.result, /^NOTED/, 'already there: Shine decides, not turned away');
+  assert.match(PROMPT, /Out of town, once they give a date, use check_availability with the city/);
+});
+
 // ---- post-call wiring, attention order, analytics -----------------------------------------------------------------
 await t(19, 'After a call: assessment stored from the analysis signals; pricing-only caller gets no alert or item', async () => {
   reset();

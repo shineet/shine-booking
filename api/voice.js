@@ -378,6 +378,19 @@ async function retellFn(body) {
     free: r.sharedDay ? 'FREE: Shine has another booking that day but there is enough time around this start time. You may say he looks free at that time.' : 'FREE: Shine is free on that date. You may tell them he looks free that day.',
     unknown: 'UNKNOWN: the calendar could not be checked. Do not say whether the date is free; Shine will confirm.',
   }[r.status] || 'UNKNOWN';
+  // Out of town (Shine 2026-12-27, after a San Antonio caller was quoted for a date he had already booked): the calendar is
+  // checked so a taken date is caught, but a free date is never promised; Shine confirms availability and travel himself.
+  const city = String(body?.args?.city || '');
+  if (city && outOfTown(city)) {
+    const inThatCity = r.status === 'away' && [...(r.reasons || []), ...(r.notes || [])].some((x) => String(x).toLowerCase().includes(city.toLowerCase().split(',')[0].trim()));
+    const ootSay = (r.status === 'away' && !inThatCity)
+      ? 'TAKEN: Shine already has a commitment that day. Never say what it is. Say: "Shine already has a commitment that day. Is there another date that could work?" If they have no other date, offer to have Shine get back to them.'
+      : r.status === 'hold'
+        ? 'HOLD: something is already on Shine\'s calendar that day. Never say what. Say: "It looks like Shine may already have something that day. I\'ll have him check and confirm back to you." Then ask whether another date could also work.'
+        : 'NOTED: do not say whether the date is free or busy. Carry on, and say Shine will confirm his availability.';
+    console.log('voice fn check_availability out-of-town', date, startTime || '-', r.status, inThatCity ? 'in-city' : '');
+    return { result: `${ootSay} The date is ${gate.spoken}: say it back with the weekday so they can correct you.`, status: r.status === 'away' && !inThatCity ? 'taken' : r.status === 'hold' ? 'hold' : 'noted', date, spoken: gate.spoken };
+  }
   console.log('voice fn check_availability', date, startTime || '-', r.status);
   return { result: `${say} The date is ${gate.spoken}: say it back with the weekday so they can correct you.`, status: r.status, date, spoken: gate.spoken };
 }
