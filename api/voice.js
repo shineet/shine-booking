@@ -7,6 +7,7 @@ import { PACKAGES as POLICY_PACKAGES, POLICY_VERSION, eventEligible, inServiceAr
 import { fromOutcome, canMove } from '../lib/lead-status.js';
 import { checkCall, reviewCall, REVIEW_FLAGS } from '../lib/call-quality.js';
 import { tokenValid } from '../lib/dashboard-token.js';
+import { assess, profitSettings, CLASS_LABELS } from '../lib/lead-score.js';
 import { checkEventDate, clarifyResult } from '../lib/date-check.js';
 import { recoverPayments, paymentsNeedingShine, resolvePayment } from '../lib/payments.js';
 import { retrieveSession } from '../lib/stripe.js';
@@ -743,6 +744,19 @@ async function retellDone(body) {
     flags: det.flags, policy_version: c.metadata?.policy || null,
     transcript, summary: c.call_analysis?.call_summary ? String(c.call_analysis.call_summary).slice(0, 1000) : null };
   await sbq('aura_calls', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify(row) }).catch((e) => console.error('voice aura_calls', e.message));
+  // Lead assessment (internal, for Shine only). Signals the call analysis already produced; the arithmetic is code.
+  if (client?.id && !pick('spam')) {
+    const digits = (x) => { const n = Number(String(x || '').replace(/[^\d.]/g, '')); return n > 0 ? Math.round(n) : null; };
+    const fresh = { budget: digits(pick('budget_stated')), priceReaction: ['accepted', 'hesitant', 'too_high'].includes(pick('price_reaction')) ? pick('price_reaction') : null,
+      readiness: pick('booking_readiness') || null, priorExperience: pick('prior_experience') && pick('prior_experience') !== 'unknown' ? pick('prior_experience') : null,
+      flexibility: pick('date_flexibility') || null, interest: pick('interest') || null, heardFrom: pick('heard_from') || null,
+      eventType: pick('event_type') || null, date: pick('event_date') || null, startTime: pick('event_time') || null, city: pick('city') || null, guests: digits(pick('guests')),
+      linkSent: linkSent || null, quoteRequested: quoteReq || null, callbackRequested: callback || null, pricingOnly: outcome === 'pricing_only' || null,
+      declinedContact: (pick('declined_contact') === true || pick('declined_contact') === 'true' || outcome === 'declined') || null,
+      budgetCheckRequested: callback && /budget/i.test(JSON.stringify(c.transcript_with_tool_calls || '')) || null,
+      corporate: corporate || null, premium: premium || null, readinessEvidence: pick('notes') ? String(pick('notes')).slice(0, 200) : null };
+    await assessLead(client.id, fresh).catch((e) => console.error('voice assess', e.message));
+  }
   // The model review takes a few seconds; it never changes anything live, it only stores advice for Shine.
   const review = await reviewCall(turns.map((t) => `${t.role === 'agent' ? 'Aura' : 'Caller'}: ${t.content}`).join('\n'), det).catch(() => null);
   if (review) {
@@ -765,12 +779,15 @@ export default async function handler(req, res) {
     return;
   }
   // Aura 2.0: the app's Needs your attention list, its actions, and one call's detail (dashboard token).
-  if (['attention', 'attention-resolve', 'call'].includes(req.query.step)) {
+  if (['attention', 'attention-resolve', 'call', 'lead-assessment', 'lead-assessment-save', 'profit-settings', 'profit-settings-save'].includes(req.query.step)) {
     res.setHeader('Content-Type', 'application/json');
     if (req.method !== 'POST' || !tokenValid((req.body || {}).token)) { res.status(401).send('{"error":"unauthorized"}'); return; }
     try {
       const b = req.body || {};
-      const out = req.query.step === 'attention' ? await attention() : req.query.step === 'call' ? await callDetail(b.callId) : await resolveAttention(b);
+      const s = req.query.step;
+      const out = s === 'attention' ? await attention() : s === 'call' ? await callDetail(b.callId)
+        : s === 'lead-assessment' ? await leadAssessmentFor(b.clientId) : s === 'lead-assessment-save' ? await saveLeadOverrides(b.clientId, b.overrides)
+        : s === 'profit-settings' ? await getProfitSettings() : s === 'profit-settings-save' ? await saveProfitSettings(b.settings) : await resolveAttention(b);
       res.status(out && out.error ? 400 : 200).send(JSON.stringify(out));
     } catch (e) { console.error('voice', req.query.step, e.message); res.status(500).send('{"error":"failed"}'); }
     return;
@@ -1073,6 +1090,26 @@ export async function analytics({ from, to }, deps = {}) {
   const bookedLeads = new Set(booked.map((x) => x.client_id).filter(Boolean));
   const lostMap = {};
   for (const l of lost) { const k = `${l.lost_reason}|${l.lost_reason_source || 'inferred'}`; lostMap[k] = (lostMap[k] || 0) + 1; }
+  // Lead qualification (internal). Estimated opportunity value is kept apart from booked revenue and money collected.
+  const qa = await q(`lead_assessments?${range(start, end, 'assessed_at')}&select=client_id,classification,budget,quoted_price,hourly,signals,human_decision&limit=2000`).catch(() => []);
+  const qIds = [...new Set(qa.map((x) => x.client_id))];
+  const qCl = qIds.length ? await q(`clients?id=in.(${qIds.slice(0, 300).join(',')})&select=id,lead_status,lead_class,objections,lost_reason,lost_reason_source&limit=300`).catch(() => []) : [];
+  const st = Object.fromEntries(qCl.map((c) => [c.id, c]));
+  const won = (id) => ['booking_confirmed', 'booked'].includes(st[id]?.lead_status) || bookedLeads.has(id);
+  const avgOf = (xs) => { const v = xs.filter((n) => n != null && Number.isFinite(Number(n))).map(Number); return v.length ? Math.round(v.reduce((a2, b2) => a2 + b2, 0) / v.length) : null; };
+  const classes = ['high_priority', 'potential', 'low_priority', 'unqualified'];
+  const priceWords = /price|budget|expensive|cost|afford/i;
+  const qualification = {
+    counts: Object.fromEntries(classes.map((k) => [k, qa.filter((x) => x.classification === k).length])),
+    needsDecision: qa.filter((x) => x.human_decision).length,
+    avgStatedBudget: avgOf(qa.map((x) => x.budget)), avgQuotedPrice: avgOf(qa.map((x) => x.quoted_price)), avgHourly: avgOf(qa.map((x) => x.hourly)),
+    conversion: Object.fromEntries(classes.map((k) => { const g = qa.filter((x) => x.classification === k); return [k, { booked: g.filter((x) => won(x.client_id)).length, total: g.length }]; })),
+    budgetObjections: qCl.filter((c) => (c.objections || []).some((o) => priceWords.test(o))).length,
+    lostToPrice: { observed: qCl.filter((c) => priceWords.test(c.lost_reason || '') && c.lost_reason_source === 'observed').length,
+      inferred: qCl.filter((c) => priceWords.test(c.lost_reason || '') && c.lost_reason_source !== 'observed').length },
+    outOfTown: (() => { const g = qCl.filter((c) => c.lead_class === 'travel'); return { booked: g.filter((c) => won(c.id)).length, total: g.length }; })(),
+    estimatedOpportunityValue: qa.filter((x) => ['high_priority', 'potential'].includes(x.classification) && !won(x.client_id)).reduce((n, x) => n + (Number(x.quoted_price) || 0), 0),
+  };
   const money = pays.filter((p) => p.resolution !== 'refunded' && p.resolution !== 'refunded_outside_stripe');   // refunded money is not collected; dismissed (kept) money still is
   return {
     source: 'live',
@@ -1090,6 +1127,7 @@ export async function analytics({ from, to }, deps = {}) {
       balancesCollected: Math.round(money.filter((p) => !isDeposit(p)).reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
       totalCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
       paymentsCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100) },
+    qualification,
     packages: Object.fromEntries(['deluxe', 'deluxe30', 'signature', 'premium'].map((k) => [k, booked.filter((x) => x.package === k).length])),
     followups: { enabled: (cfg[0] || {}).followups_enabled === true, sent: fups.filter((f) => f.status === 'sent' && f.quote_id).length, conversions: booked.filter((x) => quotedFups.has(x.id)).length },
     lost: Object.entries(lostMap).map(([k, count]) => ({ reason: k.split('|')[0], source: k.split('|')[1], count })).sort((a, b) => b.count - a.count),
@@ -1107,6 +1145,7 @@ export async function analytics({ from, to }, deps = {}) {
       totalCollected: 'All money received through Stripe in this range (deposits plus balances), excluding payments you marked refunded.',
       paymentsCollected: 'Same as total collected (kept for older app builds).',
       answeredByShine: 'Calls you took yourself by pressing 1.',
+      qualification: 'Internal lead assessments made in this range. Estimated opportunity value is the quoted price of open high-priority and potential leads, an estimate, not booked revenue or money collected. Lost to price counts only reasons the caller said (observed) apart from guesses (inferred).',
     },
   };
 }
@@ -1125,7 +1164,30 @@ export async function attention() {
   const review = await sbq('aura_calls?needs_review=eq.true&reviewed_at=is.null&select=call_id,client_id,quality_score,flags,created_at&order=created_at.desc&limit=30').catch(() => []);
   items.push(...review.map((c) => ({ id: c.call_id, kind: 'call_review', at: c.created_at, clientId: c.client_id || null, bookingId: null, callId: c.call_id,
     title: `Call to review${c.quality_score != null ? `, score ${c.quality_score}` : ''}`, detail: (c.flags || []).slice(0, 3).join(', ').replace(/_/g, ' ') || 'Flagged by the call review.', actions: ['reviewed'] })));
-  items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  // Lead assessments (internal): a recommendation on each sales item, high-priority leads with nothing open, and the
+  // order. Payments and other operational alerts stay on top; low-priority inquiries never get their own item.
+  const since = new Date(Date.now() - 21 * 86400e3).toISOString();
+  const as = await sbq(`lead_assessments?assessed_at=gte.${encodeURIComponent(since)}&select=client_id,classification,sales_score,commercial_score,hourly,recommendation,human_decision,dismissed_at&limit=300`).catch(() => []);
+  const byClient = Object.fromEntries(as.map((a) => [a.client_id, a]));
+  const brief = (a) => a && { classification: a.classification, label: CLASS_LABELS[a.classification] || null, sales: a.sales_score, commercial: a.commercial_score, hourly: a.hourly, humanDecision: !!a.human_decision, recommendation: a.recommendation };
+  for (const it of items) {
+    const a = it.clientId && ['callback', 'premium', 'travel', 'corporate'].includes(it.kind) ? byClient[it.clientId] : null;
+    if (a) { it.assessment = brief(a); if (a.recommendation) it.detail = `${a.recommendation}${it.detail ? ` ${it.detail}` : ''}`.slice(0, 300); }
+  }
+  const open = new Set(items.map((i) => i.clientId).filter(Boolean));
+  const hot = as.filter((a) => a.classification === 'high_priority' && !a.dismissed_at && !open.has(a.client_id));
+  if (hot.length) {
+    const nm = {};
+    (await sbq(`clients?id=in.(${hot.map((a) => a.client_id).join(',')})&select=id,name,lead_status&limit=100`).catch(() => [])).forEach((c) => { nm[c.id] = c; });
+    for (const a of hot) {
+      const c = nm[a.client_id];
+      if (!c || ['booking_confirmed', 'booked', 'declined', 'lost', 'spam'].includes(c.lead_status)) continue;
+      items.push({ id: a.client_id, kind: 'opportunity', at: since, clientId: a.client_id, bookingId: null, callId: null, title: `High priority: ${c.name || 'caller'}`,
+        detail: a.recommendation || '', actions: ['done'], assessment: brief(a) });
+    }
+  }
+  const rank = (i) => (i.kind === 'payment' ? 0 : i.assessment?.classification === 'high_priority' ? 1 : i.assessment?.humanDecision ? 2 : i.kind === 'call_review' ? 3 : i.assessment?.classification === 'low_priority' ? 5 : 4);
+  items.sort((a, b) => rank(a) - rank(b) || String(b.at).localeCompare(String(a.at)));
   const counts = {};
   items.forEach((i) => { counts[i.kind] = (counts[i.kind] || 0) + 1; });
   return { items, counts };
@@ -1139,12 +1201,109 @@ async function resolveAttention({ kind, id, action }) {
     await sbq(`aura_calls?call_id=eq.${encodeURIComponent(String(id || ''))}`, { method: 'PATCH', body: JSON.stringify({ reviewed_at: now }) });
     return { ok: true };
   }
+  if (kind === 'opportunity') {
+    if (action !== 'done' || !/^[0-9a-f-]{36}$/i.test(String(id || ''))) return { error: 'Unknown action.' };
+    await sbq(`lead_assessments?client_id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ dismissed_at: now }) });
+    return { ok: true };
+  }
   if (['callback', 'premium', 'travel', 'corporate'].includes(kind)) {
     if (action !== 'done' || !/^\d+$|^[0-9a-f-]{36}$/i.test(String(id || ''))) return { error: 'Unknown action.' };
     await sbq(`callbacks?id=eq.${encodeURIComponent(String(id))}`, { method: 'PATCH', body: JSON.stringify({ status: 'done', updated_at: now }) });
     return { ok: true };
   }
   return { error: 'Unknown kind.' };
+}
+
+// ---- Lead assessment (internal decision support; never sent to callers or to Aura) -----------------------------------
+async function loadProfit() { return ((await sbq('app_settings?id=eq.1&select=profit_settings').catch(() => []))[0] || {}).profit_settings || {}; }
+
+/** Recompute one lead's assessment from what is on file now, store it, and return it. */
+export async function assessLead(clientId, fresh = null) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(clientId || ''))) return null;
+  const c = (await sbq(`clients?id=eq.${clientId}&select=id,name,event_type,event_date,event_time,guests,venue,notes,quoted_package,quoted_price,lead_class,lead_status,interest&limit=1`).catch(() => []))[0];
+  if (!c) return null;
+  const prev = (await sbq(`lead_assessments?client_id=eq.${clientId}&select=client_id,signals,overrides,dismissed_at&limit=1`).catch(() => null));
+  if (prev === null) return null;                                     // table not there yet (migration not run)
+  const old = prev[0] || null;
+  const clean = Object.fromEntries(Object.entries(fresh || {}).filter(([, v]) => v !== null && v !== undefined && v !== ''));
+  const sig = { ...(old?.signals || {}), ...clean };
+  const city = sig.city || (String(c.notes || '').match(/City: ([^|]+)/) || [])[1]?.trim() || c.venue || null;
+  sig.eventType = sig.eventType || c.event_type || null; sig.date = sig.date || c.event_date || null; sig.startTime = sig.startTime || c.event_time || null;
+  sig.guests = sig.guests || c.guests || null; sig.interest = sig.interest || c.interest || null; if (city) sig.city = city;
+  const booking = (await sbq(`bookings?client_id=eq.${clientId}&status=not.in.(cancelled,lost)&select=fee,status&order=created_at.desc&limit=1`).catch(() => []))[0];
+  const date = c.event_date || (/^\d{4}-\d{2}-\d{2}$/.test(sig.date || '') ? sig.date : null);
+  let dateStatus = null, alreadyInCity = false;
+  if (date) {
+    const pkg = POLICY_PACKAGES[c.quoted_package] || null;
+    const chk = await checkDate(sb, date, { startTime: sig.startTime || c.event_time || '', minutes: pkg?.minutes || 60 }).catch(() => ({ status: 'unknown' }));
+    dateStatus = chk.status;
+    // Shine already travelling to that city on that date: only a yes/no is kept, never the calendar entry itself.
+    if (chk.status === 'away' && city && outOfTown(city)) alreadyInCity = [...(chk.reasons || []), ...(chk.notes || [])].some((r) => String(r).toLowerCase().includes(String(city).toLowerCase().split(',')[0].trim()));
+  }
+  const o = old?.overrides || {};
+  const lead = { package: c.quoted_package || (sig.premium ? 'premium' : null), quotedPrice: c.quoted_price, confirmedPrice: booking && Number(booking.fee) > 0 ? Number(booking.fee) : null,
+    city, date, corporate: c.lead_class === 'corporate' || !!sig.corporate, premium: c.lead_class === 'premium' || c.quoted_package === 'premium' || !!sig.premium,
+    travelMinutes: null, travelMiles: null, travelSource: null, alreadyInCity: o.alreadyInCity ?? alreadyInCity };
+  if (!lead.package && outOfTown(city) && !lead.corporate) lead.package = 'signature';      // out of town is priced from Signature
+  const r = assess({ signals: sig, lead, overrides: o, dateStatus: lead.alreadyInCity && dateStatus === 'away' ? 'free' : dateStatus, settings: await loadProfit() });
+  const e = r.economics;
+  const row = { client_id: clientId, sales_score: r.sales.score, sales_status: r.sales.status, sales_confidence: r.sales.confidence,
+    commercial_score: r.commercial.score, commercial_status: r.commercial.status, commercial_confidence: r.commercial.confidence,
+    classification: r.classification, human_decision: r.humanDecision, human_reasons: r.humanReasonText, budget: sig.budget ?? o.budget ?? null,
+    quoted_package: lead.package, quoted_price: e.price, price_status: e.priceStatus, travel_miles: e.travel.miles, travel_minutes: e.travel.minutes, travel_source: e.travel.source,
+    direct_expenses: e.directExpenses, total_minutes: e.totalMinutes, contribution: e.contribution, hourly: e.hourly,
+    economics: e, components: { sales: r.sales.components, commercial: r.commercial.components }, signals: sig, overrides: o,
+    missing: r.missing, evidence: r.sales.evidence, recommendation: r.recommendation, followup_permission: r.followupPermission, date_status: dateStatus, assessed_at: new Date().toISOString() };
+  if (old) await sbq(`lead_assessments?client_id=eq.${clientId}`, { method: 'PATCH', body: JSON.stringify(row) });
+  else await sbq('lead_assessments', { method: 'POST', body: JSON.stringify(row) });
+  return { ...row, label: CLASS_LABELS[row.classification] || null, overridden: !!r.overridden, targetHourly: e.targetHourly };
+}
+
+async function leadAssessmentFor(clientId) {
+  const a = await assessLead(clientId);
+  return a ? { assessment: a } : { error: 'No assessment for this lead (or the lead assessment update is not in the database yet).' };
+}
+
+const OVERRIDE_NUM = ['price', 'budget', 'travelMinutes', 'travelMiles', 'waitingMinutes'];
+/** Shine's manual figures. A null value removes that override; numbers are validated; anything else is ignored. */
+async function saveLeadOverrides(clientId, input = {}) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(clientId || ''))) return { error: 'Bad lead.' };
+  const cur = ((await sbq(`lead_assessments?client_id=eq.${clientId}&select=overrides&limit=1`).catch(() => []))[0] || {}).overrides || {};
+  const o = { ...cur };
+  const inp = input && typeof input === 'object' ? input : {};
+  for (const k of OVERRIDE_NUM) if (k in inp) { const n = Number(inp[k]); if (inp[k] === null || inp[k] === '') delete o[k]; else if (Number.isFinite(n) && n >= 0 && n < 1e6) o[k] = n; }
+  if ('travelSource' in inp && ['map', 'manual'].includes(inp.travelSource)) o.travelSource = inp.travelSource;
+  if ('priceStatus' in inp && ['confirmed', 'quoted'].includes(inp.priceStatus)) o.priceStatus = inp.priceStatus;
+  if ('alreadyInCity' in inp) { if (inp.alreadyInCity === null) delete o.alreadyInCity; else o.alreadyInCity = !!inp.alreadyInCity; }
+  if ('classification' in inp) { if (['high_priority', 'potential', 'low_priority', 'unqualified'].includes(inp.classification)) o.classification = inp.classification; else delete o.classification; }
+  if (inp.expenses && typeof inp.expenses === 'object') {
+    const ex = { ...(o.expenses || {}) };
+    for (const k of ['parking', 'tolls', 'airfare', 'lodging', 'other']) if (k in inp.expenses) {
+      const v = inp.expenses[k]; const n = Number(v?.amount);
+      if (v === null || v?.amount === null || v?.amount === '') delete ex[k]; else if (Number.isFinite(n) && n >= 0 && n < 1e6) ex[k] = { amount: n, status: v.status === 'confirmed' ? 'confirmed' : 'estimated' };
+    }
+    o.expenses = ex;
+  }
+  if (inp.reimbursable && typeof inp.reimbursable === 'object') {
+    const n = Number(inp.reimbursable.amount);
+    if (inp.reimbursable.amount === null || inp.reimbursable.amount === '') delete o.reimbursable; else if (Number.isFinite(n) && n >= 0) o.reimbursable = { amount: n, confirmed: !!inp.reimbursable.confirmed };
+  }
+  const exists = await sbq(`lead_assessments?client_id=eq.${clientId}&select=client_id&limit=1`).catch(() => null);
+  if (exists === null) return { error: 'The lead assessment update is not in the database yet.' };
+  if (exists.length) await sbq(`lead_assessments?client_id=eq.${clientId}`, { method: 'PATCH', body: JSON.stringify({ overrides: o }) });
+  else await sbq('lead_assessments', { method: 'POST', body: JSON.stringify({ client_id: clientId, overrides: o, signals: {} }) });
+  return leadAssessmentFor(clientId);
+}
+
+async function getProfitSettings() {
+  const rows = await sbq('app_settings?id=eq.1&select=profit_settings').catch(() => null);
+  if (rows === null) return { error: 'The lead assessment update is not in the database yet.' };
+  return { settings: profitSettings((rows[0] || {}).profit_settings || {}) };
+}
+async function saveProfitSettings(input = {}) {
+  const s = profitSettings(input || {});                     // validated and complete; bad numbers fall back to defaults
+  await sbq('app_settings?id=eq.1', { method: 'PATCH', body: JSON.stringify({ profit_settings: s }) });
+  return { ok: true, settings: s };
 }
 
 async function callDetail(callId) {
