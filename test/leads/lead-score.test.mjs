@@ -161,6 +161,19 @@ await t(18, 'Scores cannot bypass booking authority: a low-priority lead still b
   assert.match(no.result, /^Not sent: out-of-town/); assert.ok(d);
 });
 
+await t(22, 'Date already taken: flagged first, never high priority, Shine decides', async () => {
+  const base = { lead: { package: 'signature', city: 'Austin', date: '2027-01-23' }, signals: { budget: 2500, readiness: 'ready', interest: 'high', priorExperience: 'seen_shine', eventType: 'birthday', date: '2027-01-23', startTime: '20:00', city: 'Austin', guests: 25 } };
+  const free = assess({ ...base, dateStatus: 'free' }); assert.equal(free.classification, 'high_priority');
+  const taken = assess({ ...base, dateStatus: 'away' });
+  assert.notEqual(taken.classification, 'high_priority'); assert.ok(taken.humanReasons.includes('date_taken')); assert.match(taken.recommendation, /^Date clash/);
+  const hold = assess({ ...base, dateStatus: 'hold' }); assert.match(hold.recommendation, /already on your calendar/);
+  reset(); const c = { id: crypto.randomUUID(), name: 'SA caller', phone: '+18083412528', event_type: 'birthday', event_date: '2027-01-23', event_time: '20:00', notes: 'City: San Antonio', quoted_package: 'signature' };
+  DB.clients.push(c); DB.bookings.push({ id: 'b9', client_id: crypto.randomUUID(), client_name: 'Other client', event_type: 'birthday', status: 'booked', event_date: '2027-01-23' });
+  const a = (await api('lead-assessment', { clientId: c.id })).assessment;
+  assert.ok(['away', 'hold'].includes(a.date_status), a.date_status); assert.match(a.recommendation, /Date clash|already on your calendar/);
+  assert.ok(!JSON.stringify(a).includes('Other client'), 'the other client is not copied');
+});
+
 // ---- post-call wiring, attention order, analytics -----------------------------------------------------------------
 await t(19, 'After a call: assessment stored from the analysis signals; pricing-only caller gets no alert or item', async () => {
   reset();
