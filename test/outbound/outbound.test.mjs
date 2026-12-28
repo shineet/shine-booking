@@ -604,8 +604,8 @@ await scenario('X8', 'Only Shine starts calls: a scheduled time sends a reminder
   await app('ob-action', { id, action: 'schedule', at: new Date(START + 3600e3).toISOString() });
   world.now = START + 2 * 3600e3;
   await call(voice, { method: 'GET', query: { step: 'ob-cron' }, headers: { authorization: 'Bearer cron' } });
-  assert.equal(twilioCalls().length, 0);
-  assert.equal(row(id).status, 'ready');
+  assert.equal(twilioCalls().length, 0, 'no dial');
+  assert.equal(row(id).status, 'ready', JSON.stringify({ st: row(id).status, ev: DB.outbound_events.map((e) => e.kind) }));
   assert.ok(DB.outbound_events.some((e) => e.kind === 'notified' && /time to call/.test(e.text)));
 });
 await scenario('X5', 'Call gate collects every reason at once', async () => {

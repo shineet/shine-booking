@@ -830,9 +830,9 @@ export default async function handler(req, res) {
     catch (e) { console.error('voice analytics', e.message); res.status(500).send('{"error":"analytics failed"}'); }
     return;
   }
-  if (req.method !== 'POST') { res.status(405).send(twiml('')); return; }
   // Outbound Aura (2026-12-28): its own steps, agent, tools and tables. Inbound steps never reach it.
   if (String(req.query.step || '').startsWith('ob-')) { await handleOutbound(req, res, { signatureOk, textTo, pushShine, BUSINESS }); return; }
+  if (req.method !== 'POST') { res.status(405).send(twiml('')); return; }
   if (req.query.step === 'fn') {
     res.setHeader('Content-Type', 'application/json');
     try { res.status(200).send(JSON.stringify(await retellFn(req.body || {}))); }
