@@ -215,7 +215,7 @@ await scenario('S1', 'First text: drafted for approval (default), approved, sent
   const ok = await app('ob-action', { id, action: 'approve-draft', draft_id: r.draft_id });
   assert.ok(ok.ok, JSON.stringify(ok));
   assert.equal(toCustomer().length, 1);
-  assert.match(toCustomer()[0].body, /Reply STOP to opt out\.$/);
+  assert.doesNotMatch(toCustomer()[0].body, /Reply STOP/);
   assert.equal(row(id).status, 'contacted');
   assert.ok(row(id).next_followup_at, 'a follow-up is scheduled');
   assert.equal(DB.messages.filter((m) => m.direction === 'outbound' && m.sent_by === 'aura').length, 1);

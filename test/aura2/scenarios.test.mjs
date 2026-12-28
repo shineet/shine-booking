@@ -495,7 +495,7 @@ await scenario(49, 'Follow-up texts: off by default; on, only for links the call
   DB.app_settings[0] = { id: 1, followups_enabled: true, followups_enabled_at: new Date(world.now).toISOString() };
   r = await cron(); assert.equal(r.json.sent, 0);                                          // switched on today: links from before are left alone
   DB.app_settings[0].followups_enabled_at = new Date(t0 - 3600e3).toISOString();
-  r = await cron(); assert.equal(r.json.sent, 1); assert.match(SENT.at(-1).to, /5125550490/); assert.match(SENT.at(-1).body, /STOP/);
+  r = await cron(); assert.equal(r.json.sent, 1); assert.match(SENT.at(-1).to, /5125550490/); assert.doesNotMatch(SENT.at(-1).body, /Reply STOP/);
   r = await cron(); assert.equal(r.json.sent, 0);
   world.now = t0;
 });

@@ -71,7 +71,7 @@ await t('Private Bark lead: saved, Shine pushed, and Aura\'s first text goes at 
   assert.equal(r.json.aura.auto, true, JSON.stringify(r.json.aura));
   assert.equal(r.json.aura.sent, true);
   assert.equal(texts(BACH.phone).length, 1);
-  assert.match(texts(BACH.phone)[0].body, /Reply STOP to opt out\./);
+  assert.doesNotMatch(texts(BACH.phone)[0].body, /Reply STOP/);
   assert.equal(assignment().client_id, r.json.id, 'tied to the new lead in the booking app');
   assert.equal(DB.clients.length, 1, 'no second client row');
   assert.ok(DB.messages.some((m) => m.client_id === r.json.id && m.direction === 'outbound' && m.sent_by === 'aura'), 'shows in the lead\'s conversation');
