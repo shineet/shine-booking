@@ -6,33 +6,25 @@ Setup: bark. Persona: You are Abbey. You reply briefly and ask the price straigh
 
 
 
-**SYSTEM**: Bark lead added. Aura: {"auto":true,"kind":"private_shine","id":"28120796-0ef4-4418-834e-fce56a72fffa","sent":true,"draft_id":null,"result":"Sent by text."}
+**SYSTEM**: Bark lead added. Aura: {"auto":true,"kind":"private_priced","id":"0e02e0cc-5380-4eb3-80f0-c5c18965fa27","sent":true,"draft_id":null,"result":"Sent by text."}
 
-**AURA** (sms): Hi Abbey! It's Shine the Mentalist's team here. Thanks so much for reaching out on Bark, a Viva Las Vegas themed 80th for your grandpa sounds like a great time. Shine's style is interactive mentalism that pulls the whole family in, which suits a mixed-age group like yours. Can you confirm it's Saturday January 9th in the late afternoon, and is it at a home or a venue in Driftwood?  
+**AURA** (sms): Hi Abbey! It's Shine the Mentalist's team here. Thanks for reaching out on Bark, and what a fun idea for your grandpa's 80th, a Viva Las Vegas party sounds like the perfect fit for a mentalism show. Is the party at your home in Driftwood or at a venue, and are you still thinking late afternoon on Saturday, January 9th?  
   
 Reply STOP to opt out.
 
-**CUSTOMER** (sms): Yes, Sat Jan 9 late afternoon at a home in Driftwood. How much is it? The family was hoping to spend about $500. Is a shorter show possible?
+**CUSTOMER** (sms): Hi! Yes, it's at our home in Driftwood, and we're hoping for late afternoon on the 9th. We were hoping to spend about $500. Is a shorter show possible? Also, what's your price?
 
-**AURA** (sms): Thanks Abbey, that's helpful. Shine puts together his pricing personally for each event, so I've passed your $500 budget and the question about a shorter show on to him. He'll get back to you shortly with a quote and what he can do, and I'll make sure he has the Viva Las Vegas theme and the guest count too.
+**AURA** (sms): Thanks Abbey, a Viva Las Vegas 80th at home sounds like a blast! Our full 60-minute interactive show is $1,500, and we also have a shorter 30-minute show for $750. I know that's a bit above your $500, so how does that sit with you?
 
-**CUSTOMER** (sms): Thanks! Just to confirm, the family was hoping to spend about $500. Is a shorter show possible?
+**CUSTOMER** (sms): Thanks! We were really hoping to spend about $500. Is there a shorter show that could fit that?
 
-**AURA** (sms): Yes, I have your $500 noted, and the shorter show question is with Shine now. I can't promise what he'll come back with, but he'll reply to you directly on both.
+**CUSTOMER** (sms): Thanks. We really can't go above $500. Could you do something shorter, like 15 to 20 minutes, for around that?
 
-**CUSTOMER** (sms): Thanks. Could you tell me the price for Jan 9? The family was hoping to spend about $500. Is a shorter show possible?
+**AURA** (sms): Thanks for being upfront, Abbey. The shortest show we offer is 30 minutes at $750, so a 15 to 20 minute version isn't something we can do. If that works for your family, I'd be happy to help you get it set up for the 9th. If it's more than you'd planned, no worries at all.
 
-**AURA** (sms): Sorry for the repeats, all your messages came through. I can't give a price myself since Shine sets it personally for each event, but your $500 and the shorter show question are both with him, and he'll text you the quote directly. Is there anything else about the party I can note for him?
+**CUSTOMER** (sms): Thanks for explaining. $750 is more than we can spend, so we'll pass for now. Hoping for something around $500. Thanks again!
 
-**CUSTOMER** (sms): Okay, thanks. Can Shine text me the quote when he has it? The family was hoping to spend about $500. Is a shorter show possible?
-
-**AURA** (sms): Yes, absolutely. Shine will text you the quote at this number as soon as he has it ready. Your $500 and the shorter show question are both already with him.
-
-**CUSTOMER** (sms): Thanks! Sounds good. The family was hoping to spend about $500. Is a shorter show possible?
-
-**CUSTOMER** (sms): Thanks. Shine, just checking: is a shorter show possible for $500? Mainly want to know before we lock in the date.
-
-**AURA** (sms): Just so you know, this is Aura, Shine's A.I. assistant, so he hasn't seen your text himself yet. Your $500 and the shorter show question are with him, and there's nothing to lock in until you've heard back, so you can decide once you see his answer. If you'd rather talk with Shine directly, I can ask him to contact you personally.
+**AURA** (sms): Totally understand, Abbey, and thank you for letting us know. I hope your grandpa's 80th is a wonderful celebration, and if anything changes, we'd be glad to help.
 
 
 
@@ -43,25 +35,29 @@ Reply STOP to opt out.
   "slug": "abbey-budget-500",
   "setup": "bark",
   "channel_final": "sms",
-  "status": "needs_approval",
-  "price_mode": "shine",
-  "customer_turns": 6,
-  "aura_messages": 6,
-  "drafts_pending": 0,
+  "status": "declined",
+  "price_mode": "set",
+  "customer_turns": 4,
+  "aura_messages": 4,
+  "drafts_pending": 1,
   "quotes": 0,
   "agreed": null,
-  "offers": [],
+  "offers": [
+    1500,
+    750,
+    750
+  ],
   "checks_failed": [],
   "judge": {
-    "natural": 3,
-    "warm": 3,
-    "answered_questions": 3,
+    "natural": 4,
+    "warm": 4,
+    "answered_questions": 4,
     "pushy": 1,
     "sounds_like_a_person": 3,
     "would_book_more_likely": 2,
-    "issue": "Aura repeats the same 'with Shine now' deflection without giving any pricing context or a timeframe, and never tells Abbey whether $500 is realistic or offers a concrete next step, which risks losing a budget-conscious lead."
+    "issue": "Aura gave no alternative or bridge (e.g., a 20-minute roaming or reduced option, or a follow-up offer) so a $500 budget lead walked away, and the repeated '$750 is the shortest' and 'I know that's above your $500' reads somewhat templated."
   },
-  "seconds": 48,
+  "seconds": 59,
   "events": [
     "created",
     "auto_lead",
@@ -69,17 +65,22 @@ Reply STOP to opt out.
     "message_sent",
     "message_in",
     "budget",
-    "approval_requested",
+    "offer",
+    "offer",
+    "blocked",
     "message_sent",
     "message_in",
+    "budget",
+    "offer",
+    "blocked",
+    "blocked",
+    "draft",
+    "message_in",
+    "budget",
+    "blocked",
     "message_sent",
     "message_in",
-    "message_sent",
-    "message_in",
-    "message_sent",
-    "message_in",
-    "no_reply",
-    "message_in",
+    "declined",
     "message_sent"
   ]
 }

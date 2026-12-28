@@ -10,7 +10,7 @@ import { DB, SENT, EMAILS, PUSHES, voice, makeToken, call, twilio, world } from 
 import { validateOutgoing, classifyEmail, optOutIntent, moneyIn, followupDue, msgGate, approvalNeeded, timelineOf, msgSettingsFrom, textingHours } from '../../lib/outbound-msg.js';
 import { settingsFrom, normalizeAssignment } from '../../lib/outbound.js';
 import { parseDeterministic } from '../../lib/outbound-parse.js';
-import { withPackageHint } from '../../lib/outbound-text.js';
+import { withPackageHint, lowestPriceGuard } from '../../lib/outbound-text.js';
 import { overlap } from '../../lib/outbound-msg.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -161,14 +161,25 @@ await scenario('R7', 'Timeline: calls, texts, emails and Aura\'s log in one orde
     calls: [{ created_at: '2027-02-01T10:00:00Z', status: 'no-answer' }], events: [{ at: '2027-02-01T10:06:00Z', kind: 'offer', text: 'Offered', actor: 'aura' }, { at: '2027-02-01T10:07:00Z', kind: 'notified', text: 'push' }] });
   assert.deepEqual(t.map((x) => x.kind), ['call', 'sms', 'event', 'email']);
 });
-await scenario('R9', 'A budget below the main price brings up the approved package that fits (text only), never an invented price', async () => {
+await scenario('R9', 'A budget below the main price brings up the approved package that fits, or names the lowest price ($750) when none fits (text only), never an invented price', async () => {
   const a = { ...A({ opening_price: 1500, min_price: 1500, negotiation: 'fixed', packages: [{ label: 'Deluxe', minutes: 45, price: 1000 }, { label: 'Deluxe (30 minutes), only for a real budget concern', minutes: 30, price: 750 }] }), state: {} };
   const h = withPackageHint(a, 'record_budget', { amount: 1000 }, 'Below what you can offer.');
   assert.match(h, /"Deluxe" \(45 minutes, \$1,000\)/); assert.ok(!/30 minutes/.test(h.split('THAT FIT')[1].split('.')[0]) || /\$750/.test(h));
-  assert.match(withPackageHint(a, 'record_budget', { amount: 600 }, 'x'), /^x$/, 'nothing fits 600');
+  const low = withPackageHint(a, 'record_budget', { amount: 500 }, 'x');
+  assert.match(low, /LOWEST PRICE/); assert.match(low, /30 minutes, is \$750/); assert.match(low, /offer_package/); assert.match(low, /Do not offer to ask Shine for less/);
+  const again = withPackageHint({ ...a, state: { packages_offered: ['Deluxe', 'Deluxe (30 minutes), only for a real budget concern'] } }, 'record_budget', { amount: 500 }, 'x');
+  assert.match(again, /\$750/, 'restated after both were offered'); assert.ok(!/offer it with offer_package/.test(again), 'not offered twice');
+  assert.equal(withPackageHint(a, 'record_budget', { amount: 700 }, 'x').includes('THAT FIT'), true, '700 is within 10% of 750: offered as a fit');
   assert.match(withPackageHint(a, 'record_price_reaction', { status: 'hesitant' }, 'ok'), /Deluxe/);
   assert.equal(withPackageHint(a, 'record_price_reaction', { status: 'accepted' }, 'ok'), 'ok');
   assert.equal(withPackageHint({ ...a, state: { packages_offered: ['Deluxe', 'Deluxe (30 minutes), only for a real budget concern'] } }, 'record_budget', { amount: 1000 }, 'x'), 'x', 'never offered twice');
+  assert.match(lowestPriceGuard(a, 'request_shine', { kind: 'below_price', amount: 500 }), /30 minutes for \$750/, 'below-price ask answered with $750, not passed to Shine');
+  assert.equal(lowestPriceGuard(a, 'request_shine', { kind: 'speak_to_shine' }), null, 'wanting Shine still goes to Shine');
+  assert.match(lowestPriceGuard(a, 'request_shine', { kind: 'exception', detail: 'Wants a shorter 30 minute show for about $500' }, 500) || '', /\$750/, 'a shorter-show ask under budget, under another kind, is caught');
+  assert.equal(lowestPriceGuard(a, 'request_shine', { kind: 'extra_service', detail: 'Wants a song for the 45 minute show' }, 1200), null, 'a real extra with a budget above $750 still goes to Shine');
+  assert.equal(lowestPriceGuard(a, 'request_shine', { kind: 'below_price', amount: 800 }), null, '$800 for 45 minutes is above the lowest: Shine decides');
+  assert.equal(lowestPriceGuard({ ...a, price_mode: 'shine' }, 'request_shine', { kind: 'below_price' }), null, 'Shine-priced leads still go to Shine');
+  assert.equal(lowestPriceGuard({ ...a, packages: [] }, 'request_shine', { kind: 'below_price' }), null, 'no packages: Shine decides');
 });
 await scenario('R10', 'Never sent: a near-repeat of the previous message, or internal tool text', async () => {
   const a = A();

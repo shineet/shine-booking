@@ -6,23 +6,23 @@ Setup: bark. Persona: You are Abbey. You reply briefly and ask the price straigh
 
 
 
-**SYSTEM**: Bark lead added. Aura: {"auto":true,"kind":"private_priced","id":"9c96ced8-6764-40f8-8deb-921ff3a41c3d","sent":true,"draft_id":null,"result":"Sent by text."}
+**SYSTEM**: Bark lead added. Aura: {"auto":true,"kind":"private_priced","id":"10ca7fb3-8e49-438d-9f08-494543e6ecb7","sent":true,"draft_id":null,"result":"Sent by text."}
 
-**AURA** (sms): Hi Abbey! It's Shine the Mentalist's team here. Thanks for reaching out on Bark about your grandpa's 80th, a Viva Las Vegas themed party sounds like a blast. Is it going to be at a home or a venue in Driftwood, and is late afternoon on Saturday January 9th still the plan?  
+**AURA** (sms): Hi Abbey! It's Shine the Mentalist's team here. Thanks for reaching out on Bark, a Viva Las Vegas themed 80th for your grandpa sounds like a great night. Is the party at a home in Driftwood or at a venue, and is Saturday January 9th in the late afternoon still the plan?  
   
 Reply STOP to opt out.
 
-**CUSTOMER** (sms): Hi, thanks for getting back to me! Yes, it's at a home in Driftwood and Saturday the 9th at late afternoon works. The family was hoping to spend about $500. Is a shorter show possible at that price?
+**CUSTOMER** (sms): Hi, yes it's at a home in Driftwood, and Saturday the 9th late afternoon is still the plan. Quick question: what's the price? Our family was hoping to spend about $500. Is a shorter set possible?
 
-**AURA** (sms): Thanks, that's really helpful to know. $500 is below what I can confirm on my own, but I can ask Shine personally whether there's something that could work for your grandpa's party. I can't promise anything, but would you like me to do that?
+**AURA** (sms): Thanks Abbey! Our full show is a 60-minute interactive mentalism experience at $1,500. We also have a shorter 30-minute show for $750, which would still get everyone involved and suits a small family gathering like grandpa's party. Would the 30-minute option work for you?
 
-**CUSTOMER** (sms): Yes please, that would be great. Thanks for checking with Shine. Could you let us know as soon as you hear back?
+**CUSTOMER** (sms): Thanks! Our family was hoping to spend about $500. Is a shorter set possible, or is there any lower price?
 
-**AURA** (sms): Done, I've passed your request to Shine, including that a shorter show at around $500 is what the family is hoping for. He'll get back to you directly, and I can't say yet what he'll decide, but we'll make sure you hear back.
+**AURA** (sms): Thanks Abbey, I hear you on the $500. The shortest show we do is 30 minutes at $750. It would still get grandpa and the whole family involved, and it suits a small Vegas-themed party at home. Would that work for you?
 
-**CUSTOMER** (sms): Thanks so much for checking with Shine. We'll wait to hear from him. Could you let us know as soon as you do?
+**CUSTOMER** (sms): Thanks for being clear about that. We'll need to talk to the family before we decide. I'll get back to you.
 
-**AURA** (sms): Absolutely, we'll text you the moment we hear from Shine. Nothing else needed from you in the meantime.
+**AURA** (sms): That's completely understandable, Abbey. Take all the time you need with the family, and if any questions come up in the meantime, just text me here.
 
 
 
@@ -33,35 +33,44 @@ Reply STOP to opt out.
   "slug": "abbey-in-area-budget-500",
   "setup": "bark",
   "channel_final": "sms",
-  "status": "needs_approval",
+  "status": "negotiating",
   "price_mode": "set",
   "customer_turns": 3,
   "aura_messages": 4,
   "drafts_pending": 0,
   "quotes": 0,
   "agreed": null,
-  "offers": [],
+  "offers": [
+    1500,
+    750,
+    750
+  ],
   "checks_failed": [],
   "judge": {
     "natural": 4,
-    "warm": 3,
-    "answered_questions": 3,
+    "warm": 4,
+    "answered_questions": 4,
     "pushy": 1,
     "sounds_like_a_person": 3,
-    "would_book_more_likely": 3,
-    "issue": "The customer asked a direct question (is a shorter show possible at $500?) and never got a real answer, plus the final reply promises 'we'll text you the moment we hear' while repeating the same hand-off wording, which reads a bit robotic."
+    "would_book_more_likely": 2,
+    "issue": "The second reply repeats the $750 offer almost verbatim after her repeated $500 ask, with no new angle, and the first message never mentioned the 30-minute option in a way that fixed the price gap."
   },
-  "seconds": 29,
+  "seconds": 36,
   "events": [
     "created",
     "auto_lead",
     "activated",
     "message_sent",
     "message_in",
+    "offer",
     "budget",
+    "offer",
+    "blocked",
     "message_sent",
     "message_in",
-    "approval_requested",
+    "budget",
+    "offer",
+    "blocked",
     "message_sent",
     "message_in",
     "message_sent"
