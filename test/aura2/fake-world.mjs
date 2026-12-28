@@ -44,7 +44,7 @@ function pred(col, v) {
     case 'gte': return (x) => x[col] != null && cmp(x[col], val) >= 0;
     case 'lt': return (x) => x[col] != null && cmp(x[col], val) < 0;
     case 'ilike': { const re = new RegExp(val.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\s\\S]*'), 'i'); return (x) => re.test(String(x[col] ?? '')); }
-    case 'not': return r[0] === 'is' ? (x) => x[col] != null : () => true;
+    case 'not': if (r[0] === 'in') { const set = decodeURIComponent(r.slice(1).join('.')).replace(/^\(|\)$/g, '').split(','); return (x) => !set.includes(String(x[col])); } return r[0] === 'is' ? (x) => x[col] != null : () => true;
     case 'is': return val === 'null' ? (x) => x[col] == null : (x) => String(x[col]) === val;
     default: return () => true;
   }

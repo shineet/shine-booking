@@ -19,6 +19,10 @@
     {
       "path": "/api/voice?step=followups",
       "schedule": "5 * * * *"
+    },
+    {
+      "path": "/api/voice?step=ob-cron",
+      "schedule": "35 * * * *"
     }
   ]
 }
