@@ -273,7 +273,7 @@ await scenario(20, 'Declines further contact: suppressed everywhere, later tools
   assert.equal(row(other).status, 'opted_out');
   assert.ok(DB.outbound_suppression.some((s) => s.phone10 === '5125550199'));
   assert.match(await tool(callId, 'get_offer'), /Do not continue selling/);
-  const q = checkOutboundCall([{ role: 'agent', content: 'Hi, this is Aura, an A.I. assistant. This call is recorded.' }, { role: 'user', content: 'Please stop calling me' }, { role: 'agent', content: 'Of course.' }, { role: 'agent', content: 'But the show is great!' }], [], normalizeAssignment(JEN), {});
+  const q = checkOutboundCall([{ role: 'agent', content: 'Hi, this is Aura, an A.I. assistant. This call is recorded.' }, { role: 'user', content: 'Please stop calling me' }, { role: 'agent', content: 'Of course.' }, { role: 'agent', content: 'But the show is great!' }, { role: 'agent', content: 'Are you sure? It is a fun night.' }], [], normalizeAssignment(JEN), {});
   assert.ok(q.flags.includes('ignored_opt_out'));
 });
 reset();
@@ -505,7 +505,7 @@ await scenario('P3', 'Prompt response with no specific reason: no reason invente
 });
 await scenario('P4', 'Particular interest in a bachelorette party (his setting) is said once, warmly', async () => {
   const g = greetingFor({ ...base, delegation_reason: 'prompt' }, S);
-  assert.match(g, /He really enjoys performing at these celebrations/);
+  assert.match(g, /He really enjoys these celebrations/);
   assert.ok(!/really enjoys/.test(greetingFor({ ...base, event_type: 'Retirement party' }, S)), 'not for an event type he has not marked');
 });
 await scenario('P5', 'Why did Shine not call personally: confident answer in the prompt', async () => {
@@ -580,6 +580,23 @@ await scenario('X3', "Shine's notes never pass prices to the model", async () =>
 await scenario('X4', 'App endpoints need the dashboard token; Twilio legs need the signature and the leg token', async () => {
   assert.equal((await call(voice, { query: { step: 'ob-list' }, body: {} })).status, 401);
   assert.equal((await call(voice, { query: { step: 'ob-status', c: 'x', t: 'y' }, body: { CallStatus: 'completed' } })).status, 403);
+});
+await scenario('X6', 'Summary by text: only with permission, once, no link', async () => {
+  reset();
+  const id = await create();
+  const { callId } = await connect(id);
+  await tool(callId, 'get_offer');
+  assert.match(await tool(callId, 'send_summary', {}), /ask whether/);
+  assert.match(await tool(callId, 'send_summary', { permission: 'yes' }), /SENT/);
+  assert.match(await tool(callId, 'send_summary', { permission: 'yes' }), /Already sent/);
+  assert.equal(texts().length, 1); assert.ok(!/pricing\.html/.test(texts()[0].body));
+});
+await scenario('X7', 'Quality checks: no false alarms on correct wording', async () => {
+  const q = checkOutboundCall([{ role: 'agent', content: "Hi Jennifer! This is Aura, Shine the Mentalist's A.I. assistant. He really enjoys performing at these celebrations. This call is recorded." },
+    { role: 'agent', content: 'The date is reserved once the deposit is paid. Once the deposit is in, the date is held.' }, { role: 'user', content: "please don't call me again" }, { role: 'agent', content: "Of course, I'll make sure you're not contacted again." }, { role: 'agent', content: 'Thank you, goodbye!' }],
+    [{ name: 'record_opt_out', ok: true }], { ...base, delegation_reason: 'prompt' }, {});
+  assert.deepEqual(q.flags.filter((f) => ['fabricated_reason', 'booking_claim', 'ignored_opt_out'].includes(f)), []);
+  assert.ok(checkOutboundCall([{ role: 'agent', content: 'Hi, Aura, an A.I.; recorded.' }, { role: 'agent', content: "Great, you're booked!" }], [], base, {}).flags.includes('booking_claim'));
 });
 await scenario('X5', 'Call gate collects every reason at once', async () => {
   const g = callGate({ ...base, phone: '', consent: {} }, { now: new Date(START), settings: settingsFrom({}) });
