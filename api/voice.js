@@ -707,9 +707,20 @@ async function retellDone(body) {
   const a = c.call_analysis?.custom_analysis_data || {};
   const turns = (c.transcript_object || []).filter((t) => t && t.content);
   const callerSaid = turns.some((t) => t.role === 'user' && String(t.content).trim().length > 1);
-  if (a.spam === true || a.spam === 'true') return 'spam';
   const from = c.from_number || '';
+  // Calls with nothing to save still get a row in the call history, so a call never vanishes (2026-12-28: a 40-second
+  // call left no trace at all). No lead, no transcript text to Shine: just when, who, how long and why.
+  const shortRow = (outcome) => sbq('aura_calls', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify({
+    call_id: id, client_id: c.metadata?.client_id || null, from_number: from || null,
+    started_at: c.start_timestamp ? new Date(c.start_timestamp).toISOString() : null,
+    duration_sec: c.duration_ms ? Math.round(c.duration_ms / 1000) : null, handled_by: 'aura', mode: c.metadata?.mode || null, outcome,
+    disconnection: c.disconnection_reason || null, flags: [],
+    transcript: turns.map((t) => `${t.role === 'agent' ? 'Aura' : 'Caller'}: ${t.content}`).join('\n').slice(0, 60000) || null,
+    summary: c.call_analysis?.call_summary ? String(c.call_analysis.call_summary).slice(0, 1000) : null }) })
+    .catch((e) => console.error('voice aura_calls short', e.message));
+  if (a.spam === true || a.spam === 'true') { await shortRow('spam'); return 'spam'; }
   if (!callerSaid) {
+    await shortRow('silent');
     await pushShine('Missed business call', `${prettyNumber(from)} hung up before saying anything.`, c.metadata?.client_id || null);
     return 'silent';
   }
@@ -841,7 +852,7 @@ export default async function handler(req, res) {
   }
   if (req.query.step === 'retell') {
     res.setHeader('Content-Type', 'application/json');
-    try { const r = await retellDone(req.body || {}); res.status(200).send(JSON.stringify({ ok: true, r })); }
+    try { const r = await retellDone(req.body || {}); console.log('voice retell', String(req.body?.event || ''), r ?? 'saved'); res.status(200).send(JSON.stringify({ ok: true, r })); }
     catch (e) { console.error('voice retell done', e.message); res.status(500).send(JSON.stringify({ ok: false })); }
     return;
   }
