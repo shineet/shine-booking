@@ -454,6 +454,26 @@ export default async function handler(req, res) {
       return;
     }
 
+    // Outbound Aura (2026-12-29): a lead Shine assigned to Aura is Aura's conversation. Her rules (the lead's own
+    // price authority, the opt-out list, Shine taking over) apply, and this generic reply stays quiet so the customer
+    // never gets two answers or two different prices. The message is already saved and forwarded above. Numbers with
+    // no open assignment are not affected at all.
+    if (client) {
+      let ob = { handled: false };
+      try {
+        const { inboundSms, twilioVerified } = await import('../lib/outbound-text.js');
+        ob = await inboundSms({ from: From, body: messageText, sid: req.body.MessageSid || req.body.SmsMessageSid || null, verified: twilioVerified(req) }, {});
+      } catch (e) { console.error('Outbound text hook failed:', e.message); }
+      if (ob.handled) {
+        try {
+          await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...supaHeaders }, body: JSON.stringify({ last_activity: new Date().toISOString(), last_channel: 'sms' }) });
+        } catch (e) { console.error('last_activity bump (outbound) failed:', e.message); }
+        res.setHeader('Content-Type', 'text/xml');
+        res.status(200).send('<Response></Response>');
+        return;
+      }
+    }
+
     const SYSTEM_PROMPT = `You are Shine Thankappan, a mentalist and magician based in Texas, texting your own clients personally. Write exactly the way you'd actually text someone on your phone — not the way a business or an AI assistant would text.
 
 About me:

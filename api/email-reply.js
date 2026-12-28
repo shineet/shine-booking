@@ -323,6 +323,16 @@ export default async function handler(req, res) {
   }
 
   // Handle outbound email.sent events (Gmail sends via Resend SMTP)
+  // Outbound Aura (2026-12-29): delivery events for Aura's own emails (re-read from Resend before acting).
+  // Any other event carries on exactly as before.
+  if (req.body && ['email.bounced', 'email.complained', 'email.delivered'].includes(req.body.type)) {
+    try {
+      const { resendEvent } = await import('../lib/outbound-text.js');
+      const r = await resendEvent(req.body, {});
+      if (!['not ours', 'no id'].includes(r)) return res.status(200).json({ received: true, outbound: r });
+    } catch (e) { console.error('Outbound Resend event failed:', e.message); }
+  }
+
   if (req.body && req.body.type === 'email.sent') {
     try {
       const emailId  = req.body.data?.email_id;
@@ -709,6 +719,19 @@ export default async function handler(req, res) {
     // which can blow up the prompt size and the response we get back from Claude.
     if (emailBody.length > 4000) {
       emailBody = emailBody.substring(0, 4000) + '\n\n[...message truncated, original was longer...]';
+    }
+
+    // Outbound Aura (2026-12-29): mail from a lead Shine assigned to Aura (or a bounce of Aura's mail) is hers.
+    // Before the auto-reply check on purpose: her classifier records an out-of-office on the lead and stays quiet.
+    // Addresses with no open assignment are not affected at all.
+    {
+      let ob = { handled: false };
+      try {
+        const obFrom = stripBatvTag(String(from || '').match(/<(.+)>/)?.[1] || from || '').trim();
+        const { inboundEmail } = await import('../lib/outbound-text.js');
+        ob = await inboundEmail({ fromEmail: obFrom, subject: subject || '', text: emailBody || '', raw: rawEmail || '', messageId: inboundMsgId || null }, {});
+      } catch (e) { console.error('Outbound email hook failed:', e.message); }
+      if (ob.handled) { res.status(200).json({ received: true, outbound: ob.why || true }); return; }
     }
 
     // Detect out-of-office / vacation auto-replies so we don't create a lead or

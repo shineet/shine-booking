@@ -127,7 +127,10 @@ export default async function handler(req, res) {
           }
           if (!client) { res.status(502).json({ error: 'could not save the lead' }); return; }
           try { const { notifyNewLead } = await import('../lib/apns.js'); await notifyNewLead({ clientName: name, source, clientId: client.id }); } catch (e) { console.error('marketplace lead push', e.message); }
-          res.status(200).json({ ok: true, id: client.id }); return;
+          // Outbound Aura (2026-12-29): a new Bark lead gets Aura's first reply. Never blocks or fails the save.
+          let aura = null;
+          if (source === 'Bark') { try { const { autoFromLead } = await import('../lib/outbound-text.js'); aura = await autoFromLead({ ...client, city: s(body.city, 80) }, { barkId }); } catch (e) { console.error('bark lead aura', e.message); } }
+          res.status(200).json({ ok: true, id: client.id, ...(aura ? { aura } : {}) }); return;
         }
         // Why a push did not arrive (2026-12-06): is APNs set up, and which phones are registered. Read only, no tokens shown.
         // One test push to his phones, with Apple's answer per device (2026-12-06: the Bark lead push never arrived).

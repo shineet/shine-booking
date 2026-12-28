@@ -23,6 +23,8 @@ const UNIQUE = {
   fulfillments: [(r, all) => all.some((x) => x !== r && x.session_id === r.session_id)],
   callbacks: [(r, all) => r.call_id && all.some((x) => x !== r && x.call_id === r.call_id && (x.kind || 'callback') === (r.kind || 'callback'))],
   aura_calls: [(r, all) => all.some((x) => x !== r && x.call_id === r.call_id)],
+  outbound_sends: [(r, all) => all.some((x) => x !== r && x.key === r.key)],
+  outbound_inbox: [(r, all) => all.some((x) => x !== r && x.key === r.key)],
 };
 let failTable = null;   // simulate an outage of one table
 function cond(expr) {
@@ -62,6 +64,9 @@ function sbFake(url, init) {
   const match = rows.filter((r) => filters.every((f) => f(r)));
   const lim = Number(u.searchParams.get('limit')) || Infinity;
   const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+  // order=col.asc|desc, as PostgREST does (stable, so equal values keep insertion order).
+  const ord = u.searchParams.get('order');
+  if (method === 'GET' && ord) { const [col, dir] = ord.split(',')[0].split('.'); const k = (r) => r[col] ?? ''; match.sort((x, y) => (k(x) < k(y) ? -1 : k(x) > k(y) ? 1 : 0) * (dir === 'desc' ? -1 : 1)); }
   if (method === 'GET') return json(match.slice(0, lim));
   const body = init.body ? JSON.parse(init.body) : {};
   if (method === 'POST') {
@@ -90,12 +95,15 @@ const RealDate = Date;
 globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } };
 const SENT = [], PUSHES = [], EMAILS = [], STRIPE = { sessions: {}, created: [], idem: {}, refunds: [] };
 let retellCall = null, smsFails = false, registerFails = false, retellCallsSeen = [];
+let anthropicHook = null, emailFails = false; const RESEND_EVENTS = {};
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
   const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
   if (url.startsWith('https://sb.test/rest/v1/')) return sbFake(url, init);
-  if (url.includes('api.twilio.com')) { if (smsFails) return json({ message: 'fail' }, 400); const p = new URLSearchParams(init.body); SENT.push({ to: p.get('To'), body: p.get('Body') }); return json({ sid: 'SM' + SENT.length }, 201); }
-  if (url.includes('api.resend.com')) { EMAILS.push(JSON.parse(init.body)); return json({ id: 'em' }); }
+  if (url.includes('api.twilio.com')) { if (smsFails) return json(smsFails === 500 ? { message: 'down' } : { message: 'fail', code: smsFails === 21610 ? 21610 : 21211 }, smsFails === 500 ? 500 : 400); const p = new URLSearchParams(init.body); SENT.push({ to: p.get('To'), body: p.get('Body'), cb: p.get('StatusCallback') }); return json({ sid: 'SM' + SENT.length }, 201); }
+  if (url.includes('api.resend.com/emails/') && (init.method || 'GET') === 'GET') { const id = url.split('/').pop(); return json({ id, last_event: RESEND_EVENTS[id] || 'delivered' }); }
+  if (url.includes('api.resend.com')) { if (emailFails) return json({ message: 'fail' }, 422); EMAILS.push(JSON.parse(init.body)); return json({ id: EMAILS.length > 0 ? `em${EMAILS.length === 1 ? '' : EMAILS.length}` : 'em' }); }
+  if (url.includes('api.anthropic.com') && anthropicHook) { const out = await anthropicHook(JSON.parse(init.body)); return out instanceof Response ? out : json(out); }
   if (url.includes('api.anthropic.com')) return json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"overall":82,"scores":{},"recommendations":["Ask the start time earlier."],"needs_review":false}' }] });
   if (url.includes('api.retellai.com/v2/register-phone-call')) { if (registerFails) return json({ error: 'down' }, 503); const b = JSON.parse(init.body); retellCallsSeen.push(b); return json({ call_id: 'call_reg_' + retellCallsSeen.length }, 201); }
   if (url.includes('api.retellai.com/v2/get-call/')) return json(retellCall);
@@ -164,4 +172,4 @@ const private1 = { name: 'Sarah Lopez', event_type: 'bachelorette party', paid_b
 
 export { SP_CALLS };
 export { DB, SENT, EMAILS, STRIPE, PUSHES, voice, voiceMod, stripe, policy, PROMPT, TOOLS, checkCall, makeToken, call, twilio, live, fn, private1, clock };
-export const world = { set now(v) { NOW = v; }, get now() { return NOW; }, set smsFails(v) { smsFails = v; }, set registerFails(v) { registerFails = v; }, set failTable(v) { failTable = v; }, set selectPackageFails(v) { selectPackageFails = v; }, get retellCall() { return retellCall; }, set retellCall(v) { retellCall = v; }, retellCallsSeen };
+export const world = { set anthropic(f) { anthropicHook = f; }, set emailFails(v) { emailFails = v; }, resendEvents: RESEND_EVENTS, set now(v) { NOW = v; }, get now() { return NOW; }, set smsFails(v) { smsFails = v; }, set registerFails(v) { registerFails = v; }, set failTable(v) { failTable = v; }, set selectPackageFails(v) { selectPackageFails = v; }, get retellCall() { return retellCall; }, set retellCall(v) { retellCall = v; }, retellCallsSeen };
