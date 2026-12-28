@@ -598,6 +598,16 @@ await scenario('X7', 'Quality checks: no false alarms on correct wording', async
   assert.deepEqual(q.flags.filter((f) => ['fabricated_reason', 'booking_claim', 'ignored_opt_out'].includes(f)), []);
   assert.ok(checkOutboundCall([{ role: 'agent', content: 'Hi, Aura, an A.I.; recorded.' }, { role: 'agent', content: "Great, you're booked!" }], [], base, {}).flags.includes('booking_claim'));
 });
+await scenario('X8', 'Only Shine starts calls: a scheduled time sends a reminder, nothing dials', async () => {
+  reset();
+  const id = await create();
+  await app('ob-action', { id, action: 'schedule', at: new Date(START + 3600e3).toISOString() });
+  world.now = START + 2 * 3600e3;
+  await call(voice, { method: 'GET', query: { step: 'ob-cron' }, headers: { authorization: 'Bearer cron' } });
+  assert.equal(twilioCalls().length, 0);
+  assert.equal(row(id).status, 'ready');
+  assert.ok(DB.outbound_events.some((e) => e.kind === 'notified' && /time to call/.test(e.text)));
+});
 await scenario('X5', 'Call gate collects every reason at once', async () => {
   const g = callGate({ ...base, phone: '', consent: {} }, { now: new Date(START), settings: settingsFrom({}) });
   assert.ok(g.reasons.length >= 3);
