@@ -12,6 +12,7 @@ import { assess, profitSettings, CLASS_LABELS } from '../lib/lead-score.js';
 import { checkEventDate, clarifyResult } from '../lib/date-check.js';
 import { recoverPayments, paymentsNeedingShine, resolvePayment } from '../lib/payments.js';
 import { retrieveSession } from '../lib/stripe.js';
+import { handleOutbound, openAssignmentFor } from '../lib/outbound-server.js';
 
 // The in-call research runs after the function has answered Retell (waitUntil) and needs up to ~45 s.
 export const config = { maxDuration: 60 };
@@ -322,7 +323,10 @@ async function registerRetell(from, known, mode = 'available') {
   const greeting = first
     ? `Hi ${first}, welcome back! I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?`
     : `Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?`;
-  const knownText = known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '';
+  const ob = await openAssignmentFor(from).catch(() => null);
+  const obText = ob ? ' Shine already has a booking conversation open with this caller through his assistant. Do not quote any price, package or discount and do not send a booking link, whatever they say they were offered: take their message, say Shine will get back to them today, and use request_callback.' : '';
+  if (ob) pushShine('Outbound lead called the business line', `${known?.name || prettyNumber(from)} called in. Aura takes a message only; no prices.`, known?.id || null);
+  const knownText = (known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '') + obText;
   try {
     const c = await retell('POST', '/v2/register-phone-call', {
       agent_id: RETELL_AGENT, from_number: from, to_number: BUSINESS, direction: 'inbound',
@@ -827,6 +831,8 @@ export default async function handler(req, res) {
     return;
   }
   if (req.method !== 'POST') { res.status(405).send(twiml('')); return; }
+  // Outbound Aura (2026-12-28): its own steps, agent, tools and tables. Inbound steps never reach it.
+  if (String(req.query.step || '').startsWith('ob-')) { await handleOutbound(req, res, { signatureOk, textTo, pushShine, BUSINESS }); return; }
   if (req.query.step === 'fn') {
     res.setHeader('Content-Type', 'application/json');
     try { res.status(200).send(JSON.stringify(await retellFn(req.body || {}))); }
@@ -1094,8 +1100,8 @@ export async function analytics({ from, to }, deps = {}) {
   const [calls, prevCalls, quotes, prevQuotes, fups, lost, pays, cfg, reqs] = await Promise.all([
     q(`aura_calls?${range(start, end)}&select=call_id,client_id,handled_by,outcome,lead_status,flags,duration_sec,latency_ms,tool_failures,premium,corporate,callback,link_sent,quality_score,needs_review,created_at&order=created_at.desc&limit=2000`).catch(() => []),
     q(`aura_calls?${range(prevStart, prevEnd)}&select=handled_by&limit=2000`).catch(() => []),
-    q(`quotes?${range(start, end)}&select=id,client_id,package,price,deposit,status&limit=2000`).catch(() => []),
-    q(`quotes?${range(prevStart, prevEnd)}&select=price,status&limit=2000`).catch(() => []),
+    q(`quotes?${range(start, end)}&created_by=neq.outbound&select=id,client_id,package,price,deposit,status&limit=2000`).catch(() => []),
+    q(`quotes?${range(prevStart, prevEnd)}&created_by=neq.outbound&select=price,status&limit=2000`).catch(() => []),
     q(`followups?${range(start, end)}&select=quote_id,kind,status&limit=2000`).catch(() => []),
     q(`clients?lost_reason=not.is.null&${range(start, end, 'last_contact_at')}&select=lost_reason,lost_reason_source&limit=2000`).catch(() => []),
     q(`fulfillments?${range(start, end)}&status=in.(done,resolved,needs_review)&select=kind,amount_cents,detail,resolution&limit=2000`).catch(() => []),
