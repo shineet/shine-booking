@@ -7,6 +7,7 @@ import { PACKAGES as POLICY_PACKAGES, POLICY_VERSION, eventEligible, inServiceAr
 import { fromOutcome, canMove } from '../lib/lead-status.js';
 import { checkCall, reviewCall, REVIEW_FLAGS } from '../lib/call-quality.js';
 import { tokenValid } from '../lib/dashboard-token.js';
+import { funnel, currentAcceptance, normalizeAcceptance, STAGES, ACCEPTANCE, OUTCOMES, STAGE_LABELS, ACCEPTANCE_LABELS, OUTCOME_LABELS } from '../lib/funnel.js';
 import { assess, profitSettings, CLASS_LABELS } from '../lib/lead-score.js';
 import { checkEventDate, clarifyResult } from '../lib/date-check.js';
 import { recoverPayments, paymentsNeedingShine, resolvePayment } from '../lib/payments.js';
@@ -708,6 +709,8 @@ async function retellDone(body) {
     await pushShine('Missed business call', `${prettyNumber(from)} hung up before saying anything.`, c.metadata?.client_id || null);
     return 'silent';
   }
+  // pick() reads text; Retell sends booleans as true/false, which pick() drops, so yes/no fields are read here.
+  const yes = (k) => a[k] === true || /^(true|yes)$/i.test(String(a[k] ?? '').trim());
   const pick = (k) => (typeof a[k] === 'string' && a[k].trim() ? a[k].trim() : (typeof a[k] === 'number' ? String(a[k]) : ''));
   const f = Object.fromEntries(['name', 'event_type', 'event_date', 'city', 'venue', 'guests', 'callback', 'email', 'notes'].map((k) => [k, pick(k)]).filter(([, v]) => v));
   if (!f.notes && c.call_analysis?.call_summary) f.notes = String(c.call_analysis.call_summary).slice(0, 400);
@@ -760,12 +763,22 @@ async function retellDone(body) {
   // Lead assessment (internal, for Shine only). Signals the call analysis already produced; the arithmetic is code.
   if (client?.id && !pick('spam')) {
     const digits = (x) => { const n = Number(String(x || '').replace(/[^\d.]/g, '')); return n > 0 ? Math.round(n) : null; };
-    const fresh = { budget: digits(pick('budget_stated')), priceReaction: ['accepted', 'hesitant', 'too_high'].includes(pick('price_reaction')) ? pick('price_reaction') : null,
+    const reaction = normalizeAcceptance(pick('price_reaction'));
+    const fresh = { budget: digits(pick('budget_stated')), priceReaction: reaction !== 'unknown' ? reaction : null,
+      // Price acceptance is stored with the package it was about, so a later package change never inherits it.
+      priceAcceptance: reaction, priceAcceptancePackage: pick('price_reaction_package') && pick('price_reaction_package') !== 'none' ? pick('price_reaction_package') : (pick('recommended_package') !== 'none' ? pick('recommended_package') : null) || null,
+      priceEvidence: reaction !== 'unknown' && pick('price_evidence') ? String(pick('price_evidence')).slice(0, 160) : null,
+      priceBasis: reaction !== 'unknown' ? (pick('price_reaction_basis') === 'explicit' && pick('price_evidence') ? 'explicit' : 'inferred') : null,
+      rangeAcceptance: normalizeAcceptance(pick('range_reaction')) !== 'unknown' ? normalizeAcceptance(pick('range_reaction')) : null,
+      indicativeRange: /thousand to twenty-five hundred|1,?000 to 2,?500/i.test(JSON.stringify(c.transcript_object || c.transcript || '')) ? '$1,000 to $2,500' : null,
+      consultationRequested: yes('consultation_requested') || null,
+      recommendedPackage: ['signature', 'deluxe', 'deluxe30', 'premium'].includes(pick('recommended_package')) ? pick('recommended_package') : null,
+      linkRequested: linkSent || null,
       readiness: pick('booking_readiness') || null, priorExperience: pick('prior_experience') && pick('prior_experience') !== 'unknown' ? pick('prior_experience') : null,
       flexibility: pick('date_flexibility') || null, interest: pick('interest') || null, heardFrom: pick('heard_from') || null,
       eventType: pick('event_type') || null, date: pick('event_date') || null, startTime: pick('event_time') || null, city: pick('city') || null, guests: digits(pick('guests')),
       linkSent: linkSent || null, quoteRequested: quoteReq || null, callbackRequested: callback || null, pricingOnly: outcome === 'pricing_only' || null,
-      declinedContact: (pick('declined_contact') === true || pick('declined_contact') === 'true' || outcome === 'declined') || null,
+      declinedContact: (yes('declined_contact') || outcome === 'declined') || null,
       budgetCheckRequested: callback && /budget/i.test(JSON.stringify(c.transcript_with_tool_calls || '')) || null,
       corporate: corporate || null, premium: premium || null, readinessEvidence: pick('notes') ? String(pick('notes')).slice(0, 200) : null };
     await assessLead(client.id, fresh).catch((e) => console.error('voice assess', e.message));
@@ -1123,6 +1136,27 @@ export async function analytics({ from, to }, deps = {}) {
     outOfTown: (() => { const g = qCl.filter((c) => c.lead_class === 'travel'); return { booked: g.filter((c) => won(c.id)).length, total: g.length }; })(),
     estimatedOpportunityValue: qa.filter((x) => ['high_priority', 'potential'].includes(x.classification) && !won(x.client_id)).reduce((n, x) => n + (Number(x.quoted_price) || 0), 0),
   };
+  // Sales funnel (internal). Cohort = leads first assessed in this range, one row per lead (client_id is the key), so a
+  // lead that called three times is counted once. "Reached" uses the highest verified stage; "now" the current one.
+  const fa = await q(`lead_assessments?${range(start, end, 'created_at')}&select=client_id,funnel_stage,funnel_highest,lead_outcome,price_acceptance,quoted_package,signals,economics&limit=2000`).catch(() => null);
+  const funnelBlock = (() => {
+    if (!Array.isArray(fa) || (fa.length && !('funnel_highest' in fa[0]))) return null;            // migration not run yet
+    const seen = new Set(); const rows = fa.filter((x) => !seen.has(x.client_id) && seen.add(x.client_id));
+    const idx = (st2) => Math.max(0, STAGES.indexOf(st2 || 'inquiry'));
+    const reached = STAGES.map((st2, i) => rows.filter((x) => idx(x.funnel_highest) >= i).length);
+    const current = Object.fromEntries(STAGES.map((st2) => [st2, rows.filter((x) => (x.funnel_stage || 'inquiry') === st2).length]));
+    const steps = STAGES.slice(1).map((st2, i) => ({ from: STAGES[i], to: st2, pct: reached[i] ? Math.round(reached[i + 1] / reached[i] * 100) : null, numerator: reached[i + 1], denominator: reached[i] }));
+    const priced = rows.filter((x) => x.quoted_package && x.quoted_package !== 'none');
+    const rate = (k) => ({ count: priced.filter((x) => (x.price_acceptance || 'unknown') === k).length, denominator: priced.length, pct: priced.length ? Math.round(priced.filter((x) => (x.price_acceptance || 'unknown') === k).length / priced.length * 100) : null });
+    const conv = (pred) => { const g = rows.filter(pred); const b2 = g.filter((x) => idx(x.funnel_highest) >= 5).length; return { booked: b2, total: g.length, pct: g.length ? Math.round(b2 / g.length * 100) : null }; };
+    const by = (keyFn) => { const out = {}; for (const r of rows) { const k = keyFn(r) || 'unknown'; (out[k] = out[k] || []).push(r); } return Object.fromEntries(Object.entries(out).map(([k, g]) => [k, { booked: g.filter((x) => idx(x.funnel_highest) >= 5).length, total: g.length }])); };
+    return { leads: rows.length, stages: STAGES, labels: STAGE_LABELS, reached, current, steps,
+      overall: { booked: reached[5], total: reached[0], pct: reached[0] ? Math.round(reached[5] / reached[0] * 100) : null },
+      priceAcceptance: { accepted: rate('accepted'), positive: rate('positive'), hesitant: rate('hesitant'), rejected: rate('rejected'), pending: rate('pending'), unknown: rate('unknown') },
+      byPackage: by((r) => r.quoted_package), byEvent: by((r) => String(r.signals?.eventType || '').toLowerCase().replace(/ party$/, '') || null),
+      local: conv((r) => !r.economics?.travel?.outOfTown), outOfTown: conv((r) => !!r.economics?.travel?.outOfTown),
+      outcomes: Object.fromEntries(OUTCOMES.map((k) => [k, rows.filter((x) => (x.lead_outcome || 'active') === k).length])) };
+  })();
   const money = pays.filter((p) => p.resolution !== 'refunded' && p.resolution !== 'refunded_outside_stripe');   // refunded money is not collected; dismissed (kept) money still is
   return {
     source: 'live',
@@ -1141,6 +1175,7 @@ export async function analytics({ from, to }, deps = {}) {
       totalCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100),
       paymentsCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100) },
     qualification,
+    funnel: funnelBlock,
     packages: Object.fromEntries(['deluxe', 'deluxe30', 'signature', 'premium'].map((k) => [k, booked.filter((x) => x.package === k).length])),
     followups: { enabled: (cfg[0] || {}).followups_enabled === true, sent: fups.filter((f) => f.status === 'sent' && f.quote_id).length, conversions: booked.filter((x) => quotedFups.has(x.id)).length },
     lost: Object.entries(lostMap).map(([k, count]) => ({ reason: k.split('|')[0], source: k.split('|')[1], count })).sort((a, b) => b.count - a.count),
@@ -1158,6 +1193,7 @@ export async function analytics({ from, to }, deps = {}) {
       totalCollected: 'All money received through Stripe in this range (deposits plus balances), excluding payments you marked refunded.',
       paymentsCollected: 'Same as total collected (kept for older app builds).',
       answeredByShine: 'Calls you took yourself by pressing 1.',
+      funnel: 'Sales funnel: unique leads first assessed in this range, each counted once. Reached = the furthest verified stage a lead got to (history); Now = where leads stand today (current pipeline). Step conversion = leads that reached the next stage / leads that reached this one. Overall = converted / all leads in the cohort. Price acceptance rates: leads quoted a specific package price / those with each reaction (unknown included). Converted means a confirmed booking or payment, never a verbal yes. Lost reasons that were inferred are not facts.',
       qualification: 'Internal lead assessments made in this range. Estimated opportunity value is the quoted price of open high-priority and potential leads, an estimate, not booked revenue or money collected. Lost to price counts only reasons the caller said (observed) apart from guesses (inferred).',
     },
   };
@@ -1231,11 +1267,13 @@ async function resolveAttention({ kind, id, action }) {
 async function loadProfit() { return ((await sbq('app_settings?id=eq.1&select=profit_settings').catch(() => []))[0] || {}).profit_settings || {}; }
 
 /** Recompute one lead's assessment from what is on file now, store it, and return it. */
+const FUNNEL_COLS = ['price_acceptance', 'price_acceptance_basis', 'price_evidence', 'price_acceptance_note', 'indicative_range', 'range_acceptance', 'funnel_stage', 'funnel_highest', 'lead_outcome', 'next_action'];
 export async function assessLead(clientId, fresh = null) {
   if (!/^[0-9a-f-]{36}$/i.test(String(clientId || ''))) return null;
   const c = (await sbq(`clients?id=eq.${clientId}&select=id,name,event_type,event_date,event_time,guests,venue,notes,quoted_package,quoted_price,lead_class,lead_status,interest&limit=1`).catch(() => []))[0];
   if (!c) return null;
-  const prev = (await sbq(`lead_assessments?client_id=eq.${clientId}&select=client_id,signals,overrides,dismissed_at&limit=1`).catch(() => null));
+  let prev = (await sbq(`lead_assessments?client_id=eq.${clientId}&select=client_id,signals,overrides,dismissed_at,funnel_highest&limit=1`).catch(() => null));
+  if (prev === null) prev = (await sbq(`lead_assessments?client_id=eq.${clientId}&select=client_id,signals,overrides,dismissed_at&limit=1`).catch(() => null));   // funnel columns not added yet
   if (prev === null) return null;                                     // table not there yet (migration not run)
   const old = prev[0] || null;
   const clean = Object.fromEntries(Object.entries(fresh || {}).filter(([, v]) => v !== null && v !== undefined && v !== ''));
@@ -1254,22 +1292,43 @@ export async function assessLead(clientId, fresh = null) {
     if (chk.status === 'away' && city && outOfTown(city)) alreadyInCity = [...(chk.reasons || []), ...(chk.notes || [])].some((r) => String(r).toLowerCase().includes(String(city).toLowerCase().split(',')[0].trim()));
   }
   const o = old?.overrides || {};
-  const lead = { package: c.quoted_package || (sig.premium ? 'premium' : null), quotedPrice: c.quoted_price, confirmedPrice: booking && Number(booking.fee) > 0 ? Number(booking.fee) : null,
+  const lead = { package: c.quoted_package || sig.recommendedPackage || (sig.premium ? 'premium' : null), quotedPrice: c.quoted_price, confirmedPrice: booking && Number(booking.fee) > 0 ? Number(booking.fee) : null,
     city, date, corporate: c.lead_class === 'corporate' || !!sig.corporate, premium: c.lead_class === 'premium' || c.quoted_package === 'premium' || !!sig.premium,
     travelMinutes: null, travelMiles: null, travelSource: null, alreadyInCity: o.alreadyInCity ?? alreadyInCity };
   if (!lead.package && outOfTown(city) && !lead.corporate) lead.package = 'signature';      // out of town is priced from Signature
   const r = assess({ signals: sig, lead, overrides: o, dateStatus: lead.alreadyInCity && dateStatus === 'away' ? 'free' : dateStatus, settings: await loadProfit() });
   const e = r.economics;
+  // Sales funnel: verified milestones only (a quote link from the quotes table, a booking, a payment).
+  const quotes = await sbq(`quotes?client_id=eq.${clientId}&select=status,expires_at,package`).catch(() => []);
+  const nowIso = new Date().toISOString();
+  const acceptance = o.priceAcceptance ? { status: o.priceAcceptance, basis: 'shine', evidence: null, note: 'Set by you.' }
+    : currentAcceptance({ status: sig.priceAcceptance ?? sig.priceReaction, forPackage: sig.priceAcceptancePackage, quotedPackage: lead.package, basis: sig.priceBasis, evidence: sig.priceEvidence });
+  const facts = { ...sig, corporate: lead.corporate, premium: lead.premium, acceptance, followupPermission: r.followupPermission,
+    quoteOpen: (quotes || []).some((q) => ['open', 'checkout'].includes(q.status) && String(q.expires_at || '') > nowIso),
+    paid: (quotes || []).some((q) => ['paid', 'booked'].includes(q.status)) || ['deposit_paid', 'paid'].includes(String(booking?.status || '')),
+    booked: !!booking && ['booked', 'confirmed', 'completed'].includes(String(booking.status || '')) || c.lead_status === 'booking_confirmed',
+    lostStatus: ['lost', 'declined', 'unavailable'].includes(c.lead_status) ? c.lead_status : null,
+    dateTaken: dateStatus === 'away' && !lead.alreadyInCity };
+  const prevHighest = old?.funnel_highest || null;
+  const fn = funnel(facts, prevHighest, { price: e.price });
+  if (o.funnelStage && STAGES.includes(o.funnelStage)) { fn.stage = o.funnelStage; fn.highest = STAGES.indexOf(o.funnelStage) > STAGES.indexOf(fn.highest) ? o.funnelStage : fn.highest; }
+  if (o.leadOutcome && OUTCOMES.includes(o.leadOutcome)) fn.outcome = o.leadOutcome;
   const row = { client_id: clientId, sales_score: r.sales.score, sales_status: r.sales.status, sales_confidence: r.sales.confidence,
     commercial_score: r.commercial.score, commercial_status: r.commercial.status, commercial_confidence: r.commercial.confidence,
     classification: r.classification, human_decision: r.humanDecision, human_reasons: r.humanReasonText, budget: sig.budget ?? o.budget ?? null,
     quoted_package: lead.package, quoted_price: e.price, price_status: e.priceStatus, travel_miles: e.travel.miles, travel_minutes: e.travel.minutes, travel_source: e.travel.source,
     direct_expenses: e.directExpenses, total_minutes: e.totalMinutes, contribution: e.contribution, hourly: e.hourly,
     economics: e, components: { sales: r.sales.components, commercial: r.commercial.components }, signals: sig, overrides: o,
-    missing: r.missing, evidence: r.sales.evidence, recommendation: r.recommendation, followup_permission: r.followupPermission, date_status: dateStatus, assessed_at: new Date().toISOString() };
-  if (old) await sbq(`lead_assessments?client_id=eq.${clientId}`, { method: 'PATCH', body: JSON.stringify(row) });
-  else await sbq('lead_assessments', { method: 'POST', body: JSON.stringify(row) });
-  return { ...row, label: CLASS_LABELS[row.classification] || null, overridden: !!r.overridden, targetHourly: e.targetHourly };
+    missing: r.missing, evidence: r.sales.evidence, recommendation: r.recommendation, followup_permission: r.followupPermission, date_status: dateStatus, assessed_at: new Date().toISOString(),
+    price_acceptance: acceptance.status, price_acceptance_basis: acceptance.basis, price_evidence: acceptance.evidence, price_acceptance_note: acceptance.note,
+    indicative_range: sig.indicativeRange || null, range_acceptance: sig.rangeAcceptance || null,
+    funnel_stage: fn.stage, funnel_highest: fn.highest, lead_outcome: fn.outcome, next_action: fn.next };
+  const write = (r2) => old ? sbq(`lead_assessments?client_id=eq.${clientId}`, { method: 'PATCH', body: JSON.stringify(r2) }) : sbq('lead_assessments', { method: 'POST', body: JSON.stringify(r2) });
+  // Before the funnel migration runs, the new columns do not exist: save everything else rather than nothing.
+  await write(row).catch(async () => { const r2 = { ...row }; for (const k of FUNNEL_COLS) delete r2[k]; await write(r2); });
+  return { ...row, label: CLASS_LABELS[row.classification] || null, overridden: !!r.overridden, targetHourly: e.targetHourly,
+    price_acceptance_label: ACCEPTANCE_LABELS[acceptance.status], funnel_stage_label: STAGE_LABELS[fn.stage], funnel_highest_label: STAGE_LABELS[fn.highest], lead_outcome_label: OUTCOME_LABELS[fn.outcome],
+    funnel_overridden: !!(o.funnelStage || o.leadOutcome || o.priceAcceptance) };
 }
 
 async function leadAssessmentFor(clientId) {
@@ -1288,6 +1347,9 @@ async function saveLeadOverrides(clientId, input = {}) {
   if ('travelSource' in inp && ['map', 'manual'].includes(inp.travelSource)) o.travelSource = inp.travelSource;
   if ('priceStatus' in inp && ['confirmed', 'quoted'].includes(inp.priceStatus)) o.priceStatus = inp.priceStatus;
   if ('alreadyInCity' in inp) { if (inp.alreadyInCity === null) delete o.alreadyInCity; else o.alreadyInCity = !!inp.alreadyInCity; }
+  if ('priceAcceptance' in inp) { if (ACCEPTANCE.includes(inp.priceAcceptance)) o.priceAcceptance = inp.priceAcceptance; else delete o.priceAcceptance; }
+  if ('funnelStage' in inp) { if (STAGES.includes(inp.funnelStage)) o.funnelStage = inp.funnelStage; else delete o.funnelStage; }
+  if ('leadOutcome' in inp) { if (OUTCOMES.includes(inp.leadOutcome)) o.leadOutcome = inp.leadOutcome; else delete o.leadOutcome; }
   if ('classification' in inp) { if (['high_priority', 'potential', 'low_priority', 'unqualified'].includes(inp.classification)) o.classification = inp.classification; else delete o.classification; }
   if (inp.expenses && typeof inp.expenses === 'object') {
     const ex = { ...(o.expenses || {}) };
