@@ -1,3 +1,4 @@
+import { PRICE_BRIEF } from '../lib/aura-policy.js';
 import { claudeText } from '../lib/claude-text.js';
 import { coachReply, learnAndSave } from '../lib/reply-coach.js';
 import { threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
@@ -739,13 +740,7 @@ THIS DRAFT:
 - Everything they have already told me is below. Never ask for any of it back
 
 PRICING:
-- Shine's minimum rate is $350 for any show
-- If the client's notes mention a budget below $350, the reply MUST:
-  1. State the rate clearly and without apology: "My rate starts at $350"
-  2. Acknowledge their stated budget briefly and without judgment
-  3. Ask if there's any flexibility: "Is there any wiggle room on budget?"
-  4. Offer a scope adjustment as an alternative if appropriate (e.g. shorter set)
-  5. Keep the door open — warm but firm on the minimum`;
+${PRICE_BRIEF}`;
 
       const userPrompt = [
         `Client: ${clientName}`,
@@ -825,6 +820,15 @@ PRICING:
       if (!message) { res.status(404).json({ error: 'Message not found' }); return; }
 
       let finalText = editedText || message.content;
+
+      // One opt-out list (2026-12-28 audit): a draft queued before they opted out never goes.
+      {
+        const { optedOut } = await import('../lib/opt-out.js');
+        const ch = message.channel === 'email' ? 'email' : 'sms';
+        if (await optedOut({ phone: message.to_address, email: message.to_address, channel: ch })) {
+          res.status(409).json({ error: `Not sent: they asked not to be contacted by ${ch === 'email' ? 'email' : 'text'}.` }); return;
+        }
+      }
 
       if (message.channel === 'sms') {
         // Safety backstop: Twilio hard-rejects any SMS body over 1600 chars.
@@ -1095,11 +1099,11 @@ PRICING:
       const lead = req.body.lead || {};
       const emailDomain = (lead.email && lead.email.indexOf('@') !== -1) ? lead.email.split('@')[1].trim().toLowerCase() : '';
 
-      const RESEARCH_SYSTEM = `You are the research analyst for Shine Thankappan, a corporate mentalist and magician based in Austin, TX. Given one inbound lead, use the web_search tool to research the company and the person, judge how much they can afford, and resolve their phone line type. You do NOT write any outreach — a separate step drafts the messages.
+      const RESEARCH_SYSTEM = `You are the research analyst for Shine Thankappan, a corporate mentalist and magician based in Austin, TX. Given one inbound lead, use the web_search tool to research the event and, for a business, the company, suggest a price position from the event facts, and resolve their phone line type. You do NOT write any outreach — a separate step drafts the messages.
 
 1. COMPANY: From the email domain and any company name, search and identify the organization — what it is, size/prestige signals, industry, location. If the email domain is a free provider (gmail/yahoo/outlook/icloud) or none is given, treat it as an individual / private lead and say so.
-2. PERSON: Always search the person's name, corporate or private lead alike. For corporate leads, search name + company/domain and surface role/title plus any public LinkedIn/company-page/social snippet. For private/individual leads, run MULTIPLE targeted searches, not just one generic name search: try "<name> instagram", "<name> X" or "<name> twitter", and "<name> facebook" as separate queries (add city/area if the name is common), since a single plain-name search often misses social platforms that a targeted search catches. Useful context is anything confirming this looks like a real person versus a spam/test entry, or a public detail relevant to the event. If multiple people share the name or nothing distinct turns up, say so plainly. Never fabricate a title, profile match, or fact.
-3. AFFORDABILITY: Judge whether this lead can afford a HIGH or LOW price, from concrete signals (company type/prestige, role, event type, guest count, venue). Shine's corporate floor is $2,500; his real corporate booking anchor is $3,500. Give a specific recommended anchor number and a short internal price range with when to push higher. If a DATE DEMAND line says other open inquiries want the same date, the date is contested: put the anchor toward the top of the range and say in priceRange that the date is in demand. If a line says Shine is NOT available that date, say so first in "fit" and recommend offering another date rather than pricing this one.
+2. PERSON: Do NOT search for the person: no social media, no profiles, no name searches (Shine's rule, 2026-12-28: people are never researched and affordability is never inferred from personal characteristics). For a corporate lead you may name their role only if they stated it themselves. Otherwise write "Not researched (Shine's rule)".
+3. PRICE POSITION: From the EVENT only (event type, business or private, guest count, venue type, date), never from anything about the person. ${PRICE_BRIEF} Give a recommended anchor and a short internal range for corporate leads; for private parties name the package that fits instead. If a DATE DEMAND line says other open inquiries want the same date, the date is contested: put the anchor toward the top of the range and say in priceRange that the date is in demand. If a line says Shine is NOT available that date, say so first in "fit" and recommend offering another date rather than pricing this one.
 4. PHONE: The lead's phone is "${lead.phone || '(none given)'}". State which region/city the area code is registered to as a plain fact (this is useful for spotting out-of-town clients, e.g. a bachelorette party booking Shine from New York for an Austin event) — but do NOT speculate about whether the lead currently lives there, has relocated, or is "out of state", since people commonly keep the same number across moves and that inference is unreliable. If a "VERIFIED PHONE LINE TYPE" fact is given below, state mobile/landline directly and confidently (it's real carrier data, not a guess) and advise whether Shine should ALSO text the number (yes if mobile). If no verified fact is given, say you can't determine mobile vs landline without a carrier lookup and recommend confirming at freecarrierlookup.com.
 5. FIT + STRATEGY: one tight paragraph on why this is (or isn't) a good fit and how to approach the reply.
 
@@ -1109,8 +1113,8 @@ HARD STYLE RULE: absolutely NO em dashes (—). Use commas, periods, or "to".
 Return your ENTIRE response as a SINGLE fenced JSON code block (\`\`\`json ... \`\`\`) and nothing else, with exactly these string fields:
 {
   "company": "what the company is + prestige/size signals, or 'Individual / private lead' if no company",
-  "person": "role/title and any public profile findings, or what you could not find",
-  "affordability": "HIGH or LOW read with the reasoning",
+  "person": "Not researched (Shine's rule), or the role they stated themselves",
+  "affordability": "price position from the event facts only, with the reasoning",
   "recommendedAnchor": "a dollar figure, e.g. $3,500",
   "priceRange": "internal range + when to push higher",
   "phone": "area code's registered region, mobile vs landline assessment, confidence, and whether to also text",
@@ -1382,7 +1386,7 @@ Ground everything in the actual details given. Never invent facts, availability,
 
 CRITICAL — never invent a specific time, date, or number. If a call time, price, or other concrete detail was proposed or confirmed anywhere in the message history below, quote that exact value, word for word, don't paraphrase it into a different number. If it's genuinely ambiguous or was never stated, say so explicitly (e.g. "confirm the exact time you two land on") rather than picking a plausible-sounding placeholder.
 
-Shine's corporate floor is $2,500, his standard corporate anchor is $3,500. Use the research's recommended anchor/affordability read if given; otherwise fall back to these defaults and say you're using the default.
+${PRICE_BRIEF} Use the research's recommended anchor/affordability read if given; otherwise fall back to these defaults and say you're using the default.
 
 Output PLAIN TEXT ONLY (no markdown asterisks/bold, this is pasted into a plain notes app). Use exactly this shape:
 

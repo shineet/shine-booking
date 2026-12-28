@@ -1,3 +1,5 @@
+import { tokenValid } from '../lib/dashboard-token.js';
+import { isInternal } from '../lib/internal-key.js';
 import { claudeText } from '../lib/claude-text.js';
 import { threadHeaders, lastInboundMessageId } from '../lib/email-thread.js';
 
@@ -120,8 +122,15 @@ async function anthropicMessage(payload) {
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-dashboard-token');
   if (req.method === 'OPTIONS') { res.status(200).end(); return; }
+
+  // Every mode sends texts or emails from Shine's number and mailbox, or spends his Anthropic key, so only the
+  // signed-in app (x-dashboard-token, which BookingAPI attaches to every request) or our own server may call it.
+  // 2026-12-28 audit: this endpoint used to accept anyone.
+  if (!tokenValid(req.headers['x-dashboard-token'] || req.body?.token) && !isInternal(req)) {
+    res.status(401).json({ error: 'Unauthorized' }); return;
+  }
 
   const mode = req.query.mode || 'default';
 
@@ -172,6 +181,13 @@ Notes: ${notes || 'none'}`;
       // is written for BOTH channels and reads it, and a const scoped to the
       // branch throws a ReferenceError on every SMS send.
       let ccList = null;
+      // One opt-out list (2026-12-28 audit): never text or email someone who asked not to be contacted.
+      {
+        const { optedOut } = await import('../lib/opt-out.js');
+        if ((channel === 'sms' || channel === 'email') && await optedOut({ phone: toPhone, email: toEmail, channel })) {
+          res.status(409).json({ error: `Not sent: they asked not to be contacted by ${channel === 'email' ? 'email' : 'text'}.` }); return;
+        }
+      }
       if (channel === 'sms' && toPhone) {
         // Twilio hard-rejects any SMS body over 1600 chars -- truncate defensively
         // rather than let the send below fail on something Shine typed/edited.

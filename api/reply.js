@@ -283,6 +283,8 @@ export default async function handler(req, res) {
           try { created = JSON.parse(createdText); } catch { /* leave null, logged below */ }
           client = Array.isArray(created) ? (created[0] || null) : null;
           if (!client) console.error('Auto-create inbound client: unexpected response body:', createdText);
+          // Every new lead pushes the same way (2026-12-28 audit): a first text used to arrive only as a forward.
+          else { try { const { notifyNewLead } = await import('../lib/apns.js'); await notifyNewLead({ clientName: client.name, source: 'text', clientId: client.id }); } catch (e) { console.error('New SMS lead push failed:', e.message); } }
         }
       } catch(e) {
         console.error('Auto-create inbound client failed:', e.message);
@@ -468,6 +470,28 @@ export default async function handler(req, res) {
         try {
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...supaHeaders }, body: JSON.stringify({ last_activity: new Date().toISOString(), last_channel: 'sms' }) });
         } catch (e) { console.error('last_activity bump (outbound) failed:', e.message); }
+        res.setHeader('Content-Type', 'text/xml');
+        res.status(200).send('<Response></Response>');
+        return;
+      }
+    }
+
+    // One opt-out list (2026-12-28 audit): "please stop texting me" (not only the bare STOP word the carrier
+    // handles) is recorded for every sender, and nobody on the list gets an automatic answer from this engine.
+    // Their message is already saved and forwarded to Shine above.
+    {
+      let quiet = false;
+      try {
+        const { optedOut, recordOptOut, optOutIntent } = await import('../lib/opt-out.js');
+        if (optOutIntent(messageText)) { await recordOptOut({ phone: From, words: messageText, source: 'text reply' }); quiet = true; }
+        else if (await optedOut({ phone: From, channel: 'sms' })) quiet = true;
+      } catch (e) { console.error('Opt-out check failed:', e.message); }
+      if (quiet) {
+        if (client) {
+          try {
+            await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...supaHeaders }, body: JSON.stringify({ last_activity: new Date().toISOString(), last_channel: 'sms' }) });
+          } catch (e) { console.error('last_activity bump (opted out) failed:', e.message); }
+        }
         res.setHeader('Content-Type', 'text/xml');
         res.status(200).send('<Response></Response>');
         return;
@@ -815,7 +839,7 @@ Call/meeting detection (separate from the actual performance date):
             to: 'shinethementalist@gmail.com',
             subject: bookingIntent ? `🎯 ${client?.name || From} wants to book!` : `💰 ${client?.name || From} is asking about pricing`,
             text: bookingIntent
-              ? `Client is ready to book!\n\nPhone: ${From}\nName: ${client?.name || 'Unknown (new lead)'}\nEvent: ${client?.event_type || 'Not specified'}\n\n${client?.email ? "A thank-you note with the intake questionnaire was sent automatically." : "They have no email on file, so the questionnaire wasn't sent — follow up to get one."}\n\nshine-booking.vercel.app`
+              ? `Client is ready to book!\n\nPhone: ${From}\nName: ${client?.name || 'Unknown (new lead)'}\nEvent: ${client?.event_type || 'Not specified'}\n\n${process.env.REPLY_BOOKS_UNPAID !== '1' ? "Nothing was booked or sent automatically: their date is marked Hold requested. Send the booking link (deposit) to confirm it." : client?.email ? "A thank-you note with the intake questionnaire was sent automatically." : "They have no email on file, so the questionnaire wasn't sent, so follow up to get one."}\n\nshine-booking.vercel.app`
               : `Client is asking about pricing via SMS!\n\nPhone: ${From}\nName: ${client?.name || 'Unknown (new lead)'}\nEvent: ${client?.event_type || 'Not specified'}\n\nOpen the app to send their pricing:\nshine-booking.vercel.app${strollingHint}`
           })
         });

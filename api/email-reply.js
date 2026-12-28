@@ -536,6 +536,7 @@ export default async function handler(req, res) {
         // believed the other side had it covered, and the other side had no push
         // in it at all. Both send one now, and the dedup below is what keeps
         // that from becoming two.
+        let wixFresh = false;   // new or reopened here: Aura sends the first reply
         if (client && String(client.lead_source || '').startsWith('Website form') && client.created_at) {
           const ageMs = Date.now() - new Date(client.created_at).getTime();
           if (ageMs >= 0 && ageMs < 10 * 60 * 1000) {
@@ -581,6 +582,7 @@ export default async function handler(req, res) {
             client = Array.isArray(rows) ? (rows[0] || null) : null;
             if (!client) console.error('Wix lead core insert ALSO failed:', createRes.status, JSON.stringify(rows).slice(0, 300));
           }
+          wixFresh = !!client;
         } else {
           // The direct webform path may have handled this same submission a
           // moment ago (it reopens and notes the lead). Only touch activity then,
@@ -588,13 +590,16 @@ export default async function handler(req, res) {
           const recentWeb = client.last_channel === 'web' && client.last_activity
             && (Date.now() - new Date(client.last_activity).getTime()) < 10 * 60 * 1000;
           const eDateRepeat = (eventDate && /^\d{4}-\d{2}-\d{2}$/.test(eventDate)) ? eventDate : null;
-          const body = recentWeb
-            ? { last_activity: new Date().toISOString() }
-            : repeatLeadPatch(client, { channel: 'email', eventDate: eDateRepeat, eventType, guests, phone, message: messageVal }).patch;
+          const rep = recentWeb ? null : repeatLeadPatch(client, { channel: 'email', eventDate: eDateRepeat, eventType, guests, phone, message: messageVal });
+          const body = rep ? rep.patch : { last_activity: new Date().toISOString() };
+          if (rep && rep.reopened) { wixFresh = true; client = { ...client, ...rep.patch }; }
           await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, {
             method: 'PATCH', headers: supaHdrs,
             body: JSON.stringify(body)
           });
+          // The direct webform path already saved this submission, emailed Shine and pushed him. Stop here, or a
+          // returning lead was saved, emailed and pushed twice (2026-12-28 audit).
+          if (recentWeb) { res.status(200).json({ received: true, wixForm: true, leadCreated: true, dedup: 'direct-webform-repeat' }); return; }
         }
 
         // Save the submission as an inbound message so it shows in the conversation
@@ -624,6 +629,12 @@ export default async function handler(req, res) {
         try {
           await notifyNewLead({ clientName: leadName, source: 'website', clientId: client?.id });
         } catch (pushErr) { console.error('Wix-form lead push failed:', pushErr.message); }
+
+        // Same first reply from Aura as the direct website form and Bark (2026-12-28 audit).
+        if (wixFresh && client) {
+          try { const { autoFromLead } = await import('../lib/outbound-text.js'); await autoFromLead({ ...client, notes: [client.notes, company && `Company: ${company}`].filter(Boolean).join('\n') }, { origin: 'website' }); }
+          catch (e) { console.error('website lead aura (wix)', e.message); }
+        }
 
         res.status(200).json({ received: true, wixForm: true, leadCreated: !!client });
         return;
@@ -803,6 +814,23 @@ export default async function handler(req, res) {
       client = Array.isArray(clients) ? (clients[0] || null) : null;
     } catch(e) {
       console.error('Supabase lookup failed:', e.message);
+    }
+
+    // One opt-out list (2026-12-28 audit): a known lead who writes "unsubscribe" / "stop emailing me" is
+    // recorded for every sender, and nobody on the list gets an automatic answer from this engine. Their email
+    // is still saved to the conversation. Known leads only: marketing mail carries "unsubscribe" in its footer.
+    {
+      let quiet = false;
+      try {
+        const { optedOut, recordOptOut, optOutIntent } = await import('../lib/opt-out.js');
+        if (client && optOutIntent(String(emailBody || '').slice(0, 600))) { await recordOptOut({ email: fromEmail, words: emailBody, source: 'email reply' }); quiet = true; }
+        else if (await optedOut({ email: fromEmail, channel: 'email' })) quiet = true;
+      } catch (e) { console.error('Opt-out check failed:', e.message); }
+      if (quiet) {
+        if (client) await emergencySaveInbound(req.body, 'opted out');
+        res.status(200).json({ received: true, skipped: 'opted out' });
+        return;
+      }
     }
 
     // Fetch prior email history for this client so replies aren't generated cold each time

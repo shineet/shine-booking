@@ -411,6 +411,7 @@ export default async function handler(req, res) {
 
       // Find or create the client keyed on the submitter email
       let client = null;
+      let freshLead = false;   // new, or a closed lead reopened: Aura sends the first reply (2026-12-28 audit)
       try {
         const cRes = await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?email=ilike.${emailIlikeParam(clientEmail)}&order=created_at.desc&limit=1`, { headers: supaHdrs });
         const cRows = await cRes.json();
@@ -448,10 +449,12 @@ export default async function handler(req, res) {
           client = Array.isArray(rows) ? (rows[0] || null) : null;
           if (!client) console.error('webform lead core insert ALSO failed:', createRes.status, JSON.stringify(rows).slice(0, 300));
         }
+        freshLead = !!client;
       } else {
         // A known contact asking again: reopen a closed or stale lead with the
         // new date, so it lands in the open pipeline instead of a hidden section.
-        const { patch } = repeatLeadPatch(client, { channel: 'web', eventDate: eDate, eventType, guests, phone, message: messageVal });
+        const { patch, reopened } = repeatLeadPatch(client, { channel: 'web', eventDate: eDate, eventType, guests, phone, message: messageVal });
+        if (reopened) { freshLead = true; client = { ...client, ...patch }; }
         await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${client.id}`, {
           method: 'PATCH', headers: supaHdrs,
           body: JSON.stringify(patch)
@@ -492,6 +495,17 @@ export default async function handler(req, res) {
       try {
         await notifyNewLead({ clientName: leadName, source: 'website', clientId: client?.id });
       } catch (pushErr) { console.error('New website lead push failed:', pushErr.message); }
+
+      // One flow for every source (2026-12-28 audit; Shine: private leads get an instant reply, corporate a draft
+      // first). A website lead now gets Aura's first reply exactly like a Bark lead: private and priced in the Austin
+      // area are answered at once, weddings/out of town/unknown place get an answer with no figures, corporate or
+      // unclear wait as a draft in Outbound. Never blocks or fails the form; runs after the response where it can.
+      if (freshLead && client) {
+        const job = import('../lib/outbound-text.js').then(({ autoFromLead }) => autoFromLead({ ...client, notes: [client.notes, company && `Company: ${company}`].filter(Boolean).join('\n') }, { origin: 'website' }))
+          .catch((e) => console.error('website lead aura', e.message));
+        const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
+      }
 
       return res.status(200).json({ success: true, leadCreated: !!client, clientId: client?.id || null });
     } catch (e) {

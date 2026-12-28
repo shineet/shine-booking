@@ -106,6 +106,27 @@ export default async function handler(req, res) {
             if (first) found = await sb(`clients?event_date=eq.${date0}&name=ilike.${encodeURIComponent(`${first}*`)}&limit=1&select=id,name,phone,email`);
           }
           const phone = s(body.phone, 30), email = s(body.email, 120);
+          // One lead per person (2026-12-28 audit): a marketplace lead from someone already in the app (same phone or
+          // email, e.g. they texted first or booked before) updates that record with the same rules as a returning
+          // website lead, instead of becoming a second row. The tag goes into the notes so a re-sent lead matches.
+          if (!found[0] && (phone || email)) {
+            const ten = String(phone || '').replace(/\D/g, '').slice(-10);
+            const byPhone = ten.length === 10 ? await sb(`clients?phone=ilike.${encodeURIComponent(`*${ten.slice(0, 3)}*${ten.slice(3, 6)}*${ten.slice(6)}`)}&order=created_at.desc&limit=1&select=*`) : [];
+            const byEmail = !byPhone[0] && email && email.includes('@') ? await sb(`clients?email=ilike.${encodeURIComponent(email.toLowerCase())}&order=created_at.desc&limit=1&select=*`) : [];
+            const same = byPhone[0] || byEmail[0];
+            if (same) {
+              const { repeatLeadPatch } = await import('../lib/repeat-lead.js');
+              const date1 = /^\d{4}-\d{2}-\d{2}$/.test(body.event_date || '') ? body.event_date : null;
+              const { patch, reopened } = repeatLeadPatch(same, { channel: 'email', source, eventDate: date1, eventType: s(body.event_type, 60), guests: s(body.guests, 40), phone, message: [tag, s(body.notes, 2000)].filter(Boolean).join(' | ') });
+              if (email && !same.email) patch.email = email;
+              await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${same.id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
+              const merged = { ...same, ...patch };
+              try { const { notifyNewLead } = await import('../lib/apns.js'); await notifyNewLead({ clientName: merged.name || name, source, clientId: same.id }); } catch (e) { console.error('marketplace lead push', e.message); }
+              let aura = null;
+              if (source === 'Bark' && reopened) { try { const { autoFromLead } = await import('../lib/outbound-text.js'); aura = await autoFromLead({ ...merged, city: s(body.city, 80) }, { barkId }); } catch (e) { console.error('bark lead aura', e.message); } }
+              res.status(200).json({ ok: true, existing: true, matched: byPhone[0] ? 'phone' : 'email', reopened, id: same.id, ...(aura ? { aura } : {}) }); return;
+            }
+          }
           if (found[0]) {
             const patch = {};
             if (phone && !found[0].phone) patch.phone = phone;

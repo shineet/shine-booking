@@ -18,7 +18,7 @@ Phone calls are unchanged.
 These are the prices inbound Aura already uses on her own (lib/aura-policy.js). Nothing new was invented.
 
 3. A first text goes only between 9am and 9pm Austin time (Sunday from noon). A lead added at 11pm is answered at
-   9am. Every first text ends with "Reply STOP to opt out."
+   9am. First texts carry no STOP footer (Shine: it reads as a robo text); STOP and plain-language opt-outs are still honoured, by every sender (lib/opt-out.js, 2026-12-28).
 4. The conversation shows on the lead in the booking app, like any other message. Aura's messages are marked as hers.
 
 ## Who writes what
@@ -88,3 +88,16 @@ Rollback: set both to Off (instant, nothing else changes). Code: `git revert` th
   transcripts in `docs/messaging-simulations/`
 
 All run in the isolated fake world: nothing real is texted, emailed, charged or booked.
+
+
+## One flow for every source (2026-12-28 audit)
+
+- Website form leads (direct form and the Wix email backup) get the same automatic first reply as Bark leads
+  (autoFromLead with origin 'website'): private and priced answered at once, Shine-priced answered with no figures,
+  corporate (a company named) or unclear held as a draft.
+- One opt-out list: lib/opt-out.js. Every sender checks it (inbound text and email replies, the Replies queue, the
+  app's compose, phone follow-ups, Aura). Every opt-out writes outbound_suppression and clients.followup_optout.
+- Automatic messages carry sent_by ('aura_voice' for the phone line's texts, 'system' for show reminders), so they no
+  longer count as Shine taking over an Aura conversation.
+- Phone follow-ups skip anyone Aura is already following up, and keep Aura's hours (Sunday from noon).
+- One price brief for every writer outside Aura's engine: PRICE_BRIEF in lib/aura-policy.js.

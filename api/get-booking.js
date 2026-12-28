@@ -141,7 +141,7 @@ async function sendReminders(req, res) {
                 body: JSON.stringify({
                   client_id: booking.client_id, channel: 'email', direction: 'outbound',
                   content: emailText, status: 'sent', to_address: booking.client_email,
-                  email_subject: REMINDER_SUBJECT,
+                  email_subject: REMINDER_SUBJECT, sent_by: 'system',
                 }),
               });
             }
@@ -163,7 +163,7 @@ async function sendReminders(req, res) {
                 body: JSON.stringify({
                   client_id: booking.client_id, channel: 'sms', direction: 'outbound',
                   content: smsText, status: 'sent', to_address: normPhone(clientPhone),
-                  email_subject: REMINDER_SUBJECT,
+                  email_subject: REMINDER_SUBJECT, sent_by: 'system',
                 }),
               });
             }

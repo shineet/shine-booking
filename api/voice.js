@@ -479,7 +479,7 @@ async function sendBookingLink(call, a) {
   const ok = await textTo(from, text);
   if (!ok) { await sbq(`quotes?id=eq.${quote.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'void' }) }).catch(() => {}); return { result: 'Not sent: the text failed. Tell them Shine will text the link shortly.' }; }
   linksSent.set(call.call_id, n + 1);
-  await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text }]) });
+  await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text, sent_by: 'aura_voice' }]) });
   await setLead(client.id, { lead_status: 'quote_sent', quoted_package: key, quoted_price: pkg.price, event_time: startTime || null, owner: 'aura',
     next_action: 'Booking link sent; Aura follows up at 24h and 72h if unpaid', next_action_at: new Date(Date.now() + FOLLOWUP.linkSteps[0] * 3600e3).toISOString(), last_contact_at: new Date().toISOString() });
   await setLeadClass(client.id, 'private');
@@ -624,7 +624,7 @@ async function sendSummary(call, a) {
   // A first-time caller has no record yet: make one (simulated call 3, a genuine researcher, ended with no status).
   const client = await saveLead({ f: { name: String(a.name || '').trim().slice(0, 60), notes: `Asked for the details by text: ${lines.map((l) => l.split(',')[0]).join('; ')}` }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null }, from).catch(() => null);
   if (client?.id) {
-    await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text }]) });
+    await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: from, content: text, sent_by: 'aura_voice' }]) });
     if (/premium/.test(pkgs)) await setLeadClass(client.id, 'premium'); else await setLeadClass(client.id, 'private');
     await setLead(client.id, { lead_status: 'not_yet_ready', owner: 'aura', next_action: 'Sent a summary; follow up if they get in touch', last_contact_at: new Date().toISOString() });
   }
@@ -1059,6 +1059,13 @@ export async function runFollowups(now = new Date(), deps = {}) {
     const kind = `link${FOLLOWUP.linkSteps[stepIdx]}`;
     const client = (await sbq(`clients?id=eq.${q.client_id}&select=id,name,phone,followup_optout,lead_status&limit=1`).catch(() => []))[0];
     if (!client || client.followup_optout || ['booking_confirmed', 'declined', 'lost', 'spam'].includes(client.lead_status) || last10(client.phone).length !== 10) { out.skipped++; continue; }
+    // One opt-out list and one follow-up schedule (2026-12-28 audit): skip anyone on the shared opt-out list, and
+    // anyone Outbound Aura is already following up (her own 24/72h cadence), so nobody gets two sets of nudges.
+    {
+      const { optedOut } = await import('../lib/opt-out.js');
+      const { openByPhone } = await import('../lib/outbound-text.js');
+      if (await optedOut({ phone: client.phone, channel: 'sms' }) || (await openByPhone(client.phone)).length) { out.skipped++; continue; }
+    }
     // An inbound STOP since the link also opts out (Twilio blocks the number anyway; this keeps our record right).
     const stop = await sbq(`messages?client_id=eq.${client.id}&direction=eq.inbound&created_at=gt.${encodeURIComponent(q.created_at)}&select=content&limit=20`).catch(() => []);
     if (stop.some((m) => /^\s*(stop|unsubscribe|cancel|end|quit)\b/i.test(String(m.content || '')))) {
@@ -1076,7 +1083,7 @@ export async function runFollowups(now = new Date(), deps = {}) {
     await sbq(`followups?quote_id=eq.${q.id}&kind=eq.${kind}`, { method: 'PATCH', body: JSON.stringify({ status: ok ? 'sent' : 'failed', sent_at: now.toISOString(), content: text }) }).catch(() => {});
     if (ok) {
       out.sent++;
-      await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: client.phone, content: text }]) });
+      await sb('messages', { method: 'POST', body: JSON.stringify([{ client_id: client.id, channel: 'sms', direction: 'outbound', status: 'sent', to_address: client.phone, content: text, sent_by: 'aura_voice' }]) });
       await setLead(client.id, { lead_status: 'followup_scheduled', last_contact_at: now.toISOString(), next_action: stepIdx + 1 < FOLLOWUP.linkSteps.length ? `Second follow-up at ${FOLLOWUP.linkSteps[stepIdx + 1]}h` : 'Follow-ups done; Shine may call' });
     }
   }
