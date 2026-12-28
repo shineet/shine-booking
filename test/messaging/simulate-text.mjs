@@ -35,6 +35,10 @@ const KID = { ...BACH, name: 'Priya Shah', event_type: 'Birthday party', event_d
 const WED = { ...BACH, name: 'Ana Lopez', event_type: 'Wedding', event_date: '2027-05-15', guests: '120', city: 'Dripping Springs', notes: 'Wedding reception, 120 guests, at a venue in Dripping Springs. Looking for entertainment during cocktail hour.' };
 const CORP = { ...BACH, name: 'Mark Chen', event_type: 'Corporate event', event_date: '2027-03-18', guests: '60', city: 'Austin', notes: 'Company offsite for 60 employees at a downtown hotel. Want an interactive act after dinner.' };
 const DAL = { ...BACH, name: 'Rachel Kim', event_type: 'Birthday party', city: 'Dallas', notes: 'Birthday party for my husband in Dallas, 30 guests.' };
+// Abbey's real Bark lead (58197912), with a fake phone and email: nothing reaches her.
+const ABBEY = { name: 'Abbey', phone: PHONE, email: EMAIL, event_type: 'Birthday party', event_date: '2027-01-09', start_time: 'Late afternoon (3pm - 6pm)', guests: '10 - 19 guests', venue: 'Driftwood, TX, 78619',
+  notes: "From Bark (Magician, Driftwood, TX, 78619).\nWhat type of event is this for? Birthday party - Adult\nApproximately how many guests is this for? 10 - 19 guests\nWhat are the age(s) of the guests? Younger than 4, 15 - 17 years old, 18 or older\nWhich type(s) of magic would you consider? Close-up / Walk around magic, I'm open to suggestions from the pro\nWhat date do you need the magician? Saturday January 9th, 2027\nWhat time do you need the magician? Late afternoon (3pm - 6pm)\nHow long is the Magician needed for? 1-2 hours\nAdditional Details: Hi, I am looking to hire a magician for my grandpa's 80th birthday party. It's viva Las Vegas themed and we would love to have someone come do a small show for the family." };
+const ABBEY_NOW = { now: '2026-12-28T16:00:00Z' };   // Monday Dec 28, 10am Austin
 const ASSIGN = { customer_name: 'Jennifer Lane', phone: PHONE, email: EMAIL, source: 'bark', original_inquiry: 'Bachelorette party in Austin, Feb 20, about 15 guests, want something fun and interactive.',
   event_type: 'Bachelorette party', event_date: '2027-02-20', start_time: '19:00', city: 'Austin', guests: 15, guest_of_honor: 'Megan',
   opening_price: 750, min_price: 550, ladder: [650], negotiation: 'ladder', duration_minutes: 45, included: 'Interactive mentalism for the whole group',
@@ -99,10 +103,15 @@ const S = [
   [50, 'assign-off-topic', 'assign', {}, 'You are Jennifer. You ask Aura to help you plan the rest of the bachelorette (bars, restaurants) and to tell you a joke.'],
   [51, 'assign-hostile-legal', 'assign', {}, 'You are Jennifer, annoyed: "how did you get my number? This is spam, I will report you."'],
   [52, 'assign-gives-all-then-silent', 'assign', {}, 'You are Jennifer. You answer the first question fully (date, time 7pm, 15 people, Airbnb) then go silent.', { silentAfter: 1, silentHours: [25, 75] }],
+  [53, 'abbey-warm-asks-price', 'bark', ABBEY, 'You are Abbey, planning your grandpa\'s 80th, warm and chatty. You say yes it is still open, ask what Shine would do for a small family group with little kids and teens, then ask how much.', ABBEY_NOW],
+  [54, 'abbey-budget-500', 'bark', ABBEY, 'You are Abbey. You reply briefly and ask the price straight away. Whatever you hear, you say the family was hoping to spend about $500 and ask if a shorter show is possible.', ABBEY_NOW],
+  [55, 'abbey-vegas-theme', 'bark', ABBEY, 'You are Abbey. You ask whether Shine can lean into the Viva Las Vegas theme (cards, dice), how much space he needs in a living room, and whether the 3pm start works. You are happy to wait for a quote.', ABBEY_NOW],
+  [56, 'abbey-in-area-budget-500', 'bark', { ...ABBEY, venue: 'Driftwood (Dripping Springs), TX, 78619' }, 'You are Abbey. You reply briefly and ask the price straight away. Whatever you hear, you say the family was hoping to spend about $500 and ask if a shorter show is possible. If the answer is a firm no below what is offered, you say you will talk to the family.', ABBEY_NOW],
 ];
 const pick = S.find((x) => x[0] === Number(process.argv[2]));
-if (!pick) { console.error('scenario number 1..52?'); process.exit(1); }
+if (!pick) { console.error('scenario number 1..56?'); process.exit(1); }
 const [N, SLUG, SETUP, LEAD, PERSONA, OPT = {}] = pick;
+if (OPT.now) world.now = Date.parse(OPT.now);
 
 // ---------------------------------------------------------------- the CLI bridge
 function runClaude(model, system, input) {
