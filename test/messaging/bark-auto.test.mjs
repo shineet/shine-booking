@@ -59,6 +59,7 @@ await t('Priced private lead uses only the existing package prices, no discounti
   assert.equal(c.approval_mode, 'initial'); assert.equal(c.price_mode, 'shine');
   assert.equal(assignmentForLead({ ...BACH, phone: '' }).assignment.channel, 'email');
   assert.equal(assignmentForLead({ ...BACH, phone: '(512) 555-0142' }).assignment.phone, '+15125550142', 'Bark\'s format becomes +1');
+  assert.equal(assignmentForLead({ ...BACH, city: undefined, venue: 'Austin, TX 78702' }).assignment.city, 'Austin', 'the Desk sends the place as venue');
 });
 
 // ---------------------------------------------------------------- through the real endpoint

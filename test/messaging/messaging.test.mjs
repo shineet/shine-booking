@@ -176,6 +176,7 @@ await scenario('R10', 'Never sent: a near-repeat of the previous message, or int
   assert.equal(validateOutgoing("I've passed your question along to Shine and he will get back to you on it soon. Anything else I can help with?", a, {}, { previous: prev }).problems[0].code, 'repeat');
   assert.ok(validateOutgoing('Great, 7pm works. Is it at home or a venue?', a, {}, { previous: prev }).ok);
   assert.equal(validateOutgoing('{"tool": "get_offer", "input": {}}', a, {}).problems[0].code, 'internal_text');
+  assert.equal(validateOutgoing('<invoke name="bash_placeholder">', a, {}).problems[0].code, 'internal_text');
   assert.ok(overlap('a b', 'a b') === 0, 'short messages never count as repeats');
 });
 await scenario('R8', 'Plain English picks the channel; a discount limit becomes the minimum; nothing else is guessed', async () => {
@@ -681,6 +682,36 @@ await scenario('C17', 'Analytics: acquisition channel and every contributing cha
   assert.equal(a.messaging.by_channel.sms.leads, 1);
   assert.ok(a.messaging.messages_sent.sms >= 2);
   assert.ok(a.messaging.ai_tokens.in > 0);
+});
+
+reset();
+await scenario('C18', 'Approved package end to end: $1,000 budget, Deluxe offered, accepted, link for $1,000 and 45 minutes', async () => {
+  const id = await create({ approval_mode: 'auto', opening_price: 1500, min_price: 1500, ladder: [], negotiation: 'fixed', duration_minutes: 60, packages: [{ label: 'Deluxe', minutes: 45, price: 1000 }] });
+  script([{ text: 'Hi Jennifer! It is Shine the Mentalist\'s team here. Is the 20th confirmed?' }]);
+  await app('ob-action', { id, action: 'send-first' });
+  script([{ tool: 'get_offer' }, { tool: 'record_budget', input: { amount: 1000, words: 'about 1000' } },
+    (b) => { assert.match(lastToolResult(), /"Deluxe" \(45 minutes, \$1,000\)/); return { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'p1', name: 'offer_package', input: { label: 'Deluxe' } }], usage: {} }; },
+    { text: 'There is a 45-minute version for $1,000. Would that work?' }]);
+  await sms('Price? Our budget is about $1000');
+  assert.match(toCustomer().at(-1).body, /\$1,000/);
+  script([{ tool: 'record_price_reaction', input: { status: 'accepted', words: 'yes lets do the 45' } }, { tool: 'send_booking_quote', input: { permission: 'yes' } },
+    (b) => { const link = lastToolResult().match(/https:\/\/\S+/)[0]; return { content: [{ type: 'text', text: `Here is your secure booking link: ${link} The date is held once the $500 deposit is paid.` }], usage: {} }; }]);
+  await sms('Yes lets do the 45 minute one, send the link');
+  const q = DB.quotes.find((x) => x.assignment_id === id);
+  assert.ok(q, 'link created ' + lastToolResult() + JSON.stringify(row(id).state));
+  assert.equal(q.price, 1000); assert.equal(q.minutes, 45);
+  assert.match(toCustomer().at(-1).body, /pricing\.html\?qt=/);
+});
+reset();
+await scenario('C19', 'Email-only lead (no phone) can get its booking link by email', async () => {
+  const id = await create({ approval_mode: 'auto', channel: 'email', phone: '' });
+  script([{ text: 'Hi Jennifer,\n\nThanks for reaching out! Is the 20th confirmed?' }]);
+  await app('ob-action', { id, action: 'send-first' });
+  script([{ tool: 'get_offer' }, { tool: 'record_price_reaction', input: { status: 'accepted', words: 'book it' } }, { tool: 'send_booking_quote', input: { permission: 'yes' } },
+    (b) => { const m = lastToolResult().match(/https:\/\/\S+/); return { content: [{ type: 'text', text: m ? `Here is your secure booking link: ${m[0]}` : 'NO LINK' }], usage: {} }; }]);
+  await mail('$750 is great, please send the booking link');
+  assert.equal(DB.quotes.filter((x) => x.assignment_id === id).length, 1, lastToolResult());
+  assert.match(EMAILS.at(-1).text, /pricing\.html\?qt=/);
 });
 
 const passed = results.filter((r) => r[1] === 'pass').length;
