@@ -23,12 +23,13 @@ function reset(settings = {}) {
   SENT.length = 0; EMAILS.length = 0; PUSHES.length = 0; world.now = START;
 }
 let prompts = [];
-world.anthropic = (b) => {
+const scripted = (b) => {
   if (/haiku/.test(b.model)) return { content: [{ type: 'text', text: 'Summary.' }], usage: {} };
   prompts.push(b);
   const name = (b.messages[0].content.match(/CUSTOMER NAME: (\w+)/) || [])[1] || 'there';
   return { content: [{ type: 'text', text: `Hi ${name}! Shine here from Shine the Mentalist. Thanks for your Bark request, it sounds like a fun night. Is the date locked in?` }], usage: { input_tokens: 100, output_tokens: 30 } };
 };
+world.anthropic = scripted;
 const bark = (lead) => call(aura, { body: { what: 'bark_lead', ...lead }, headers: { 'x-aura-token': 'aura-test-token' } });
 const texts = (to) => SENT.filter((s) => s.to === to && s.body);
 const assignment = () => DB.outbound_assignments.at(-1);
@@ -57,6 +58,7 @@ await t('Priced private lead uses only the existing package prices, no discounti
   const c = assignmentForLead({ ...BACH, event_type: 'Corporate event' }).assignment;
   assert.equal(c.approval_mode, 'initial'); assert.equal(c.price_mode, 'shine');
   assert.equal(assignmentForLead({ ...BACH, phone: '' }).assignment.channel, 'email');
+  assert.equal(assignmentForLead({ ...BACH, phone: '(512) 555-0142' }).assignment.phone, '+15125550142', 'Bark\'s format becomes +1');
 });
 
 // ---------------------------------------------------------------- through the real endpoint
@@ -146,16 +148,15 @@ await t('A number on the opt-out list: lead saved, no text', async () => {
 });
 reset();
 await t('The A.I. is down when the lead arrives: lead saved, nothing invented, answered on the next sweep', async () => {
-  const keep = world.anthropic;
   world.anthropic = () => new Response('{"error":{"message":"overloaded"}}', { status: 529 });
   const r = await bark(BACH);
   assert.ok(r.json.ok);
   assert.equal(texts(BACH.phone).length, 0);
-  world.anthropic = keep;
+  world.anthropic = scripted;
   world.now += 15 * 60e3;
   const { default: voice } = await import(path.join(ROOT, 'api/voice.js'));
   await call(voice, { method: 'GET', query: { step: 'ob-cron' }, headers: { authorization: 'Bearer cron' } });
-  assert.equal(texts(BACH.phone).length, 1);
+  assert.equal(texts(BACH.phone).length, 1, JSON.stringify(DB.outbound_events.map((e) => e.kind + ':' + e.text)) + JSON.stringify(assignment().state));
 });
 reset();
 await t('GigSalad and other marketplaces: saved as before, Aura does not write (their platform rules)', async () => {

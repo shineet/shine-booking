@@ -10,6 +10,8 @@ import { DB, SENT, EMAILS, PUSHES, voice, makeToken, call, twilio, world } from 
 import { validateOutgoing, classifyEmail, optOutIntent, moneyIn, followupDue, msgGate, approvalNeeded, timelineOf, msgSettingsFrom, textingHours } from '../../lib/outbound-msg.js';
 import { settingsFrom, normalizeAssignment } from '../../lib/outbound.js';
 import { parseDeterministic } from '../../lib/outbound-parse.js';
+import { withPackageHint } from '../../lib/outbound-text.js';
+import { overlap } from '../../lib/outbound-msg.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const reply = (await import(path.join(ROOT, 'api/reply.js'))).default;
@@ -158,6 +160,23 @@ await scenario('R7', 'Timeline: calls, texts, emails and Aura\'s log in one orde
   const t = timelineOf({ messages: [{ created_at: '2027-02-01T10:05:00Z', channel: 'sms', direction: 'inbound', content: 'hi' }, { created_at: '2027-02-01T10:10:00Z', channel: 'email', direction: 'outbound', content: 'x', sent_by: 'aura' }],
     calls: [{ created_at: '2027-02-01T10:00:00Z', status: 'no-answer' }], events: [{ at: '2027-02-01T10:06:00Z', kind: 'offer', text: 'Offered', actor: 'aura' }, { at: '2027-02-01T10:07:00Z', kind: 'notified', text: 'push' }] });
   assert.deepEqual(t.map((x) => x.kind), ['call', 'sms', 'event', 'email']);
+});
+await scenario('R9', 'A budget below the main price brings up the approved package that fits (text only), never an invented price', async () => {
+  const a = { ...A({ opening_price: 1500, min_price: 1500, negotiation: 'fixed', packages: [{ label: 'Deluxe', minutes: 45, price: 1000 }, { label: 'Deluxe (30 minutes), only for a real budget concern', minutes: 30, price: 750 }] }), state: {} };
+  const h = withPackageHint(a, 'record_budget', { amount: 1000 }, 'Below what you can offer.');
+  assert.match(h, /"Deluxe" \(45 minutes, \$1,000\)/); assert.ok(!/30 minutes/.test(h.split('THAT FIT')[1].split('.')[0]) || /\$750/.test(h));
+  assert.match(withPackageHint(a, 'record_budget', { amount: 600 }, 'x'), /^x$/, 'nothing fits 600');
+  assert.match(withPackageHint(a, 'record_price_reaction', { status: 'hesitant' }, 'ok'), /Deluxe/);
+  assert.equal(withPackageHint(a, 'record_price_reaction', { status: 'accepted' }, 'ok'), 'ok');
+  assert.equal(withPackageHint({ ...a, state: { packages_offered: ['Deluxe', 'Deluxe (30 minutes), only for a real budget concern'] } }, 'record_budget', { amount: 1000 }, 'x'), 'x', 'never offered twice');
+});
+await scenario('R10', 'Never sent: a near-repeat of the previous message, or internal tool text', async () => {
+  const a = A();
+  const prev = "I've passed your question to Shine and he'll get back to you on it soon. Anything else I can help with?";
+  assert.equal(validateOutgoing("I've passed your question along to Shine and he will get back to you on it soon. Anything else I can help with?", a, {}, { previous: prev }).problems[0].code, 'repeat');
+  assert.ok(validateOutgoing('Great, 7pm works. Is it at home or a venue?', a, {}, { previous: prev }).ok);
+  assert.equal(validateOutgoing('{"tool": "get_offer", "input": {}}', a, {}).problems[0].code, 'internal_text');
+  assert.ok(overlap('a b', 'a b') === 0, 'short messages never count as repeats');
 });
 await scenario('R8', 'Plain English picks the channel; a discount limit becomes the minimum; nothing else is guessed', async () => {
   const p = parseDeterministic('Text Jessica from Bark, 512-555-0142. Bachelorette Jan 16, 15 girls. Offer a 45 minute show for $750, up to $150 off.', new Date('2026-12-29T12:00:00Z'));
