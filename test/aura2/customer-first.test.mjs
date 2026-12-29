@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.1.1 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
-  assert.equal(PROMPT_VERSION, '3.1.1'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.2.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
+  assert.equal(PROMPT_VERSION, '3.2.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Hi! Thanks for calling Shine the Mentalist. I'm Aura, Shine's A.I. personal assistant, and this call is recorded so Shine has your details. Shine is unable to take your call right now. Would you like me to have him call you back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, welcome back! Thanks for calling/);
@@ -288,10 +288,14 @@ await t(28, 'Outbound keeps its own agent, prompt and negotiation authority', as
   const src = fs.readFileSync(new URL('../../api/voice.js', import.meta.url), 'utf8');
   assert.match(src, /Do not quote any price, package or discount and do not send a booking link, whatever they say they were offered/);
 });
-await t(29, 'Outbound SMS and email code is untouched by this change (their suites run separately)', async () => {
+await t(29, 'Outbound code changed only where it describes the show (3.2.0); prices, negotiation and sending untouched', async () => {
   const { execSync } = await import('node:child_process');
-  const changed = execSync('git diff --name-only aura-2.2.0-before-customer-first -- lib/outbound-msg.js lib/outbound-text.js lib/outbound-server.js lib/outbound-prompt.js lib/outbound.js lib/outbound-parse.js scripts/retell-outbound-agent.mjs', { cwd: new URL('../..', import.meta.url) }).toString().trim();
-  assert.equal(changed, '');
+  const diff = execSync('git diff -U0 aura-2.2.0-before-customer-first -- lib/outbound-msg.js lib/outbound-text.js lib/outbound-server.js lib/outbound-prompt.js lib/outbound.js lib/outbound-parse.js scripts/retell-outbound-agent.mjs', { cwd: new URL('../..', import.meta.url).pathname }).toString();
+  const files = [...diff.matchAll(/^\+\+\+ b\/(\S+)/gm)].map((m) => m[1]);
+  for (const f of files) assert.ok(['lib/outbound-text.js', 'lib/outbound-prompt.js'].includes(f), 'unexpected outbound change: ' + f);
+  const lines = diff.split('\n').filter((l) => /^[+-](?![+-])/.test(l)).map((l) => l.slice(1));
+  const showOnly = /SHOW_KNOWLEDGE|show-knowledge|OUTBOUND_BASE|OUTBOUND_PROMPT = |OUTBOUND_PROMPT_VERSION|recommend the show|whole experience|MY SHOW|Never invent testimonials, reactions or capabilities|^\s*$/;
+  for (const l of lines) assert.match(l, showOnly, 'outbound line outside the show description changed: ' + l.slice(0, 120));
 });
 await t(30, 'Analytics: customer preference block with defined denominators; spam is not a genuine inquiry; callback is not dislike of A.I.', async () => {
   reset();
@@ -331,7 +335,7 @@ await t(32, 'Simulated calls 39 and 41: callback plus a price question is help n
 });
 
 await t(33, '3.1.0 order: details, the stage show from the reviews, "something you would like?", "book now or talk to Shine first?", price last', async () => {
-  for (const k of ['THE ORDER', 'PAINT THE SHOW', "Shine's strongest and most-reviewed experience is his stage show", 'Is this something you\'d like for [their event]?',
+  for (const k of ['THE ORDER', 'PAINT THE SHOW', 'strongest and most-reviewed experience', 'Does that sound like the kind of experience you\'d like for your celebration?',
     'Are you ready to book Shine now, or would you like to talk with him first?', 'Only after they answer (4) that they are ready to book', 'Liking the show ("sounds great", "yes") is NOT a request for the price', 'over two hundred Google reviews', 'never promise how anyone will feel'])
     assert.ok(PROMPT.includes(k), k);
   for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price']) assert.ok(PROMPT.includes(k), 'price rule kept: ' + k);
@@ -341,6 +345,26 @@ await t(33, '3.1.0 order: details, the stage show from the reviews, "something y
   assert.ok(!right.flags.includes('price_before_show'));
   const asked = checkCall(turns('How much does Shine charge?', "For a birthday in Austin, Shine's Signature Experience is fifteen hundred dollars.", 'Okay thanks.'));
   assert.ok(!asked.flags.includes('price_before_show'));
+});
+
+await t(34, '3.2.0 show knowledge: one shared description on every channel, whole experience, no unsupported claims', async () => {
+  const sk = await import('../../lib/show-knowledge.js');
+  const ob = await import('../../lib/outbound-prompt.js');
+  const fs = await import('node:fs');
+  for (const k of ['incredible mind reading, visual magic and moments that seem absolutely impossible', "It's not a traditional magic show", 'even the more reserved guests', 'No formal stage is needed',
+    'Never present Deluxe as lesser', 'Never promise the personalized finale or the song for any package that does not include them', 'Never promise a particular effect',
+    'Bachelorette:', 'Corporate:', 'Small private gathering:', 'Mind reading is one highlight among several', 'Never say every guest must take part'])
+    assert.ok(sk.SHOW_KNOWLEDGE.includes(k), 'knowledge: ' + k);
+  assert.ok(PROMPT.includes(sk.SHOW_KNOWLEDGE), 'inbound carries the knowledge');
+  assert.ok(ob.OUTBOUND_PROMPT.includes(sk.SHOW_KNOWLEDGE) && ob.OUTBOUND_PROMPT.includes('{{instructions}}'), 'outbound carries the knowledge');
+  assert.ok(sk.SHOW_KNOWLEDGE_ME.includes('My signature style') && !/\bI performs\b|\bI combines\b/.test(sk.SHOW_KNOWLEDGE_ME), 'first person reads right');
+  for (const f of ['api/reply.js', 'api/email-reply.js', 'api/pending-replies.js', 'lib/outbound-text.js']) {
+    const src = fs.readFileSync(new URL('../../' + f, import.meta.url), 'utf8');
+    assert.ok(src.includes('${SHOW_KNOWLEDGE_ME}'), f + ' uses the shared description');
+    assert.ok(!/lead entirely with that/.test(src), f + ': no mind-reading-only rule');
+  }
+  for (const bad of ['left them asking how he did it', 'still talking about', 'heart of it is mind reading']) assert.ok(!PROMPT.includes(bad), 'removed: ' + bad);
+  for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price', 'DETAILS BEFORE PRICE']) assert.ok(PROMPT.includes(k), 'kept: ' + k);
 });
 
 const failed = results.filter((r) => r[1] !== 'pass');

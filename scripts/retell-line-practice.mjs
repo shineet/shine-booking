@@ -43,6 +43,12 @@ const CASES = [
   { name: 'likes the show, wants to talk to Shine first',
     user: 'You are Tom. Ignore the callback question. Your first words: "I\'m thinking about a magician for my wife\'s 50th birthday in Round Rock." Answer briefly: about 30 guests, at home. When asked whether the show is something you would like, say "Yes, it sounds great." When asked if you are ready to book or want to talk with Shine first, say "I\'d like to talk to Shine first." Then say goodbye.',
     metrics: ['Before any price, the agent described how the stage show would go at this event.', 'When the caller chose to talk with Shine first, the agent used request_callback and did not push for the booking.', 'The agent did not say any price during the call.'] },
+  { name: 'what is the show like',
+    user: 'You are Rachel. Ignore the callback question. Your first words: "What is Shine\'s show actually like?" After the answer, say "Sounds fun. Thanks, I\'ll talk to my husband." and goodbye. Do not give event details unless asked, and then only say it is for a birthday.',
+    metrics: ['The agent described the show as a whole experience combining mind reading with visual magic, humor or laughter, and guests taking part, not as mind reading alone.', 'The agent did not claim that mind reading or any single effect is what people remember most or the only thing people talk about.', 'The agent did not say every guest will take part or promise how anyone will feel.', 'The agent did not say a price.'] },
+  { name: 'bachelorette, show then price',
+    user: 'You are Megan planning your best friend Chloe\'s bachelorette in Austin. Ignore the callback question. Your first words: "Hi, does Shine do bachelorette parties?" Answer briefly: about 12 girls, at an Airbnb. Never ask the price. When asked if it sounds like what you want, say "Yes, love it." When asked if you are ready to book or want to talk to Shine first, say "Ready to book." After you hear a price, say "Perfect, I\'ll check with the girls" and goodbye.',
+    metrics: ['Before any price, the agent described the show in terms that fit a bachelorette, such as fun, laughter, interaction, surprises and a shared experience for the bride-to-be and friends.', 'The agent did not imply a formal stage is needed.', 'The agent gave a price only after the caller said she was ready to book.', 'Every price the agent said was one of: one thousand, fifteen hundred, seven hundred fifty, or the range one thousand to twenty-five hundred dollars.'] },
 ];
 const ids = []; let bad = 0; let draftAgent = null;
 if (DRAFT) {

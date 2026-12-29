@@ -648,8 +648,8 @@ async function sendSummary(call, a) {
   const first = String(a.name || '').trim().split(/\s+/)[0];
   const pkgs = String(a.packages || '').toLowerCase();
   const lines = [];
-  if (/signature/.test(pkgs)) lines.push(`Signature Experience, 60 minutes, ${money(POLICY_PACKAGES.signature.price)}: Shine's full show with a personalized finale and song for the guest of honor.`);
-  if (/deluxe/.test(pkgs)) lines.push(`Deluxe Show, 45 minutes, ${money(POLICY_PACKAGES.deluxe.price)}: a full interactive mind-reading show for your guests.`);
+  if (/signature/.test(pkgs)) lines.push(`Signature Experience, 60 minutes, ${money(POLICY_PACKAGES.signature.price)}: Shine's full show, building to a grand finale around the guest of honor, ending in a magical moment set to a song created especially for them.`);
+  if (/deluxe/.test(pkgs)) lines.push(`Deluxe Show, 45 minutes, ${money(POLICY_PACKAGES.deluxe.price)}: an interactive show of mind reading, visual magic, humor and surprising moments for the whole group.`);
   if (/premium/.test(pkgs)) lines.push(`Premium, from ${money(POLICY_PACKAGES.premium.priceMin)} to ${money(POLICY_PACKAGES.premium.priceMax)}: the Las Vegas style show, custom for your event. Shine confirms the details.`);
   if (!lines.length) return { result: 'Not sent: say which package(s) to include.' };
   const text = `Hi${first ? ` ${first}` : ''}, this is Aura for Shine the Mentalist. As promised, the details we talked about:\n${lines.join('\n')}\nWhen you are ready, just reply here or call (737) 271-5308. Reply STOP to opt out.`;
