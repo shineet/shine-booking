@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.2.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
-  assert.equal(PROMPT_VERSION, '3.2.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.3.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
+  assert.equal(PROMPT_VERSION, '3.3.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Hi! Thanks for calling Shine the Mentalist. I'm Aura, Shine's A.I. personal assistant, and this call is recorded so Shine has your details. Shine is unable to take your call right now. Would you like me to have him call you back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, welcome back! Thanks for calling/);
@@ -365,6 +365,20 @@ await t(34, '3.2.0 show knowledge: one shared description on every channel, whol
   }
   for (const bad of ['left them asking how he did it', 'still talking about', 'heart of it is mind reading']) assert.ok(!PROMPT.includes(bad), 'removed: ' + bad);
   for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price', 'DETAILS BEFORE PRICE']) assert.ok(PROMPT.includes(k), 'kept: ' + k);
+});
+
+await t(35, '3.3.0 order: date with the details, unsure is not a price request, liking the price is not a yes to booking', async () => {
+  for (const k of ['and the date (use check_availability as soon as they give one',
+    'that is NOT a request for the price: ask gently what they are unsure about, in one open question with no list of options',
+    'then ask (4) again',
+    '"Would you like to lock in the date now, or look it over first?"',
+    'Liking the package or the price ("sounds good", "yeah") is NOT a yes to booking',
+    'never ask the start time or their full name, and never offer the booking link, until they clearly say they want to book',
+    'After the price, step (6) of THE ORDER applies.'])
+    assert.ok(PROMPT.includes(k), k);
+  assert.ok(!PROMPT.includes('then carry on toward the booking (date, start time, full name, link)'), 'old step 5 gone');
+  assert.equal(SALES_PROMPT.includes('step (6) of THE ORDER'), false, '2.2.0 untouched');
+  for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price', 'Booking: only after check_availability said FREE']) assert.ok(PROMPT.includes(k), 'kept: ' + k);
 });
 
 const failed = results.filter((r) => r[1] !== 'pass');

@@ -136,7 +136,9 @@ async function saveLead(st, from) {
   const callback = f.callback && last10(f.callback).length === 10 ? f.callback : null;
   const tag = `[call ${st.sid || ''}]`;
   const noteLine = [`${tag} Phone call (assistant)`, f.city && `City: ${f.city}`, callback && last10(callback) !== last10(from) && `Call back on: ${prettyNumber(callback)}`, f.notes].filter(Boolean).join(' | ');
-  let client = st.c ? ((await sb(`clients?id=eq.${st.c}&select=id,name,phone,email,event_date,event_type,guests,venue,notes&limit=1`)) || [])[0] : await findClient(from);
+  // A record removed or merged during the call (the id from call start is gone) falls back to the number, so one call
+  // never makes a new lead on every tool call (2026-12-29: one test call made three).
+  let client = (st.c ? ((await sb(`clients?id=eq.${st.c}&select=id,name,phone,email,event_date,event_type,guests,venue,notes&limit=1`)) || [])[0] : null) || await findClient(from);
   if (!client) {
     const row = { name: f.name || prettyNumber(from), phone: from, status: 'new', lead_source: 'Phone call', last_channel: 'sms',
       last_activity: new Date().toISOString(), email: f.email || null, event_type: f.event_type || null, event_date: date,
