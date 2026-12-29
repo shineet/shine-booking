@@ -1,0 +1,110 @@
+[
+ {
+  "n": 31,
+  "slug": "cf-callback-only",
+  "turns": 5,
+  "flags": [
+   "callback_missing"
+  ],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 32,
+  "slug": "cf-no-ai",
+  "turns": 6,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 33,
+  "slug": "cf-details-then-callback",
+  "turns": 10,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 34,
+  "slug": "cf-details-then-help-now",
+  "turns": 22,
+  "flags": [],
+  "quotes": 1,
+  "texts": 1
+ },
+ {
+  "n": 35,
+  "slug": "cf-price-first",
+  "turns": 7,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 36,
+  "slug": "cf-book-now",
+  "turns": 24,
+  "flags": [
+   "tool_failures:send_booking_link",
+   "failed_booking_link"
+  ],
+  "quotes": 1,
+  "texts": 1
+ },
+ {
+  "n": 37,
+  "slug": "cf-changes-mind-to-shine",
+  "turns": 10,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 38,
+  "slug": "cf-budget-600",
+  "turns": 12,
+  "flags": [
+   "repeated_questions",
+   "price_question_repeated"
+  ],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 39,
+  "slug": "cf-uncertain-caller",
+  "turns": 12,
+  "flags": [
+   "callback_obstructed"
+  ],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 40,
+  "slug": "cf-robocall",
+  "turns": 4,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 41,
+  "slug": "cf-out-of-town",
+  "turns": 20,
+  "flags": [
+   "callback_missing"
+  ],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 42,
+  "slug": "cf-corporate",
+  "turns": 10,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ }
+]

@@ -11,11 +11,17 @@ import path from 'node:path';
 // Aura 2.0: the prompt, analysis fields and tools now come from lib/aura-prompt.js (built from lib/aura-policy.js).
 // Nothing is sent to Retell unless --apply is given; without it this prints what WOULD be published.
 // Rollback: git checkout aura-1.0-2026-12-25 -- scripts/retell-line-agent.mjs and rerun with --apply, or publish a saved
-// version from docs/aura-checkpoints/.
+// version from docs/aura-checkpoints/. Customer-first back to the 2.2.0 sales flow: rerun with --style=sales --apply.
 import { fileURLToPath } from 'node:url';
-import { PROMPT, ANALYSIS, TOOLS, PROMPT_VERSION } from '../lib/aura-prompt.js';
+import { PROMPT, SALES_PROMPT, ANALYSIS, TOOLS, PROMPT_VERSION, SALES_PROMPT_VERSION, greetingFor } from '../lib/aura-prompt.js';
 const KEY = process.env.RETELL_API_KEY;
 const APPLY = process.argv.includes('--apply');
+// Inbound style (2026-12-29): customer_first (3.x, default) or sales (2.2.0, the rollback). Each style's agent speaks its
+// own greeting variable, which the server sends for both styles on every call, so greeting and prompt always match.
+const STYLE = (process.argv.find((a) => a.startsWith('--style=')) || '').slice(8) || 'customer_first';
+if (!['customer_first', 'sales'].includes(STYLE)) { console.error(`unknown --style=${STYLE}`); process.exit(1); }
+const STYLE_PROMPT = STYLE === 'sales' ? SALES_PROMPT : PROMPT;
+const STYLE_VERSION = STYLE === 'sales' ? SALES_PROMPT_VERSION : PROMPT_VERSION;
 const API = 'https://api.retellai.com';
 const STATE = path.join(os.homedir(), '.config', 'retell-line.json');
 const VOICE = process.env.RETELL_LINE_VOICE || '11labs-Lily';
@@ -32,21 +38,21 @@ async function api(method, p, body) {
 export { PROMPT, ANALYSIS, TOOLS };
 
 const llmBody = {
-  general_prompt: PROMPT,
-  begin_message: '{{greeting}}',
+  general_prompt: STYLE_PROMPT,
+  begin_message: STYLE === 'sales' ? '{{greeting}}' : '{{greeting_cf}}',
   start_speaker: 'agent',
   allow_begin_message_interruption: false,   // 2.1.0: the short greeting (A.I. identity + recording notice) is always heard; interruptions stay on after it
   model: MODEL,
   general_tools: TOOLS,
   default_dynamic_variables: {
-    greeting: "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?",
+    greeting: greetingFor('sales'), greeting_cf: greetingFor('customer_first'),
     weekday: '', today: '', caller_number: 'unknown', known_client: '',
   },
 };
 
 const agentBody = (llm_id) => ({
   agent_name: 'Aura: business line',
-  version_description: `Aura ${PROMPT_VERSION}`,
+  version_description: `Aura ${STYLE_VERSION} (${STYLE})`,
   response_engine: { type: 'retell-llm', llm_id },
   voice_id: VOICE, voice_model: 'eleven_flash_v2_5', voice_temperature: 1,   // same as the Desk Aura agents (shine-desk/calls.mjs); v3 sounded slow and artificial
   // Backchannel: small "mm-hmm", "yeah" while they talk, like a person listening (Shine 2026-12-24: more personable).
@@ -62,10 +68,10 @@ const agentBody = (llm_id) => ({
 async function main() {
   // Keep a copy of every prompt version in git.
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const out = path.join(here, '..', 'docs', 'aura-prompts', `${PROMPT_VERSION}.txt`);
+  const out = path.join(here, '..', 'docs', 'aura-prompts', `${STYLE_VERSION}.txt`);
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, PROMPT + '\n');
-  if (!APPLY) { console.log(JSON.stringify({ dry_run: true, version: PROMPT_VERSION, prompt_chars: PROMPT.length, tools: TOOLS.map((t) => t.name), analysis: ANALYSIS.length, saved: out })); return; }
+  fs.writeFileSync(out, `GREETING: ${llmBody.default_dynamic_variables[STYLE === 'sales' ? 'greeting' : 'greeting_cf']}\n\n${STYLE_PROMPT}\n`);
+  if (!APPLY) { console.log(JSON.stringify({ dry_run: true, style: STYLE, version: STYLE_VERSION, prompt_chars: STYLE_PROMPT.length, tools: TOOLS.map((t) => t.name), analysis: ANALYSIS.length, saved: out })); return; }
   if (!KEY) { console.error('RETELL_API_KEY missing'); process.exit(1); }
   let st = {};
   try { st = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch {}

@@ -63,6 +63,8 @@ t('AM/PM: "7" with no morning or evening is asked about', () => {
 });
 t('AM/PM: clear times pass; an early hour with no words is confirmed', () => {
   assert.equal(checkEventDate({ date: '2027-03-27', start_time: '19:00', time_said: '7 pm' }, XMAS).ok, true);
+  for (const said of ['8pm', '8PM', '7:30pm', '8p.m.', 'around 8pm', '10am']) assert.equal(checkEventDate({ date: '2027-03-27', start_time: said.includes('10') ? '10:00' : said.includes(':30') ? '19:30' : '20:00', time_said: said }, XMAS).ok, true, said);
+  assert.equal(checkEventDate({ date: '2027-03-27', start_time: '20:00', time_said: '8' }, XMAS).ok, false);   // a bare 8 is still asked about
   assert.equal(checkEventDate({ date: '2027-03-27', start_time: '7:30 pm' }, XMAS).startTime, '19:30');
   assert.equal(checkEventDate({ date: '2027-03-27', start_time: '19:00' }, XMAS).ok, true);
   assert.equal(checkEventDate({ date: '2027-03-27', start_time: '07:00' }, XMAS).problems[0].code, 'early_time');

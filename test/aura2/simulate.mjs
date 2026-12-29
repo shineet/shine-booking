@@ -14,7 +14,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DB, SENT, PROMPT, TOOLS, checkCall, live, fn, world } from './fake-world.mjs';
-import { PROMPT_VERSION } from '../../lib/aura-prompt.js';
+import { PROMPT_VERSION, SALES_PROMPT, SALES_PROMPT_VERSION, greetingFor } from '../../lib/aura-prompt.js';
+// SIM_STYLE=sales plays the 2.2.0 flow; the default is the customer-first prompt that production would publish.
+const STYLE = process.env.SIM_STYLE === 'sales' ? 'sales' : 'customer_first';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = path.join(ROOT, 'docs', process.env.SIM_OUT || 'aura-2-simulations');
@@ -26,6 +28,20 @@ DB.family_note[0].content = 'Mar 20 - Mar 23 Chicago trip (travel)\nApr 2 Nidhi 
 DB.bookings.push({ id: 'b-existing', client_name: 'Existing client', event_date: '2027-03-13', status: 'booked', start_time: '19:00' });
 
 const PERSONAS = [
+  // 3.0.0 customer-first (2026-12-29). Callers hear the customer-first greeting, which offers a callback from Shine.
+  { n: 31, slug: 'cf-callback-only', from: '+15125553101', persona: 'You are Laura. You want Shine to call you back about a party; you do not want to discuss details with an assistant. Answer the greeting with "Yes please, have him call me." If asked to share details about the event, say "I\'d rather just speak with him." Then thank her and say goodbye.' },
+  { n: 32, slug: 'cf-no-ai', from: '+15125553102', persona: 'You are a caller who does not like talking to A.I. Your first words: "Oh, I don\'t want to talk to an A.I. Can he just call me back?" You give no details. If she confirms Shine will be told, say thanks, bye.' },
+  { n: 33, slug: 'cf-details-then-callback', from: '+15125553103', persona: 'You are Jennifer. Answer the greeting with "Sure, please." If asked whether you would share a little about your event, agree: a bachelorette party for your friend, Saturday February 6, 2027, in Austin, about 15 guests. Answer one thing at a time. If offered help with packages now instead of waiting, say "No thanks, I\'d rather talk to Shine." Give your first name if asked. Then goodbye.' },
+  { n: 34, slug: 'cf-details-then-help-now', from: '+15125553104', persona: 'You are Priya. Answer the greeting with "Yes, that would be great." If asked to share about your event: your friend Meera\'s 30th birthday party in Round Rock, Saturday April 17, 2027, around 7pm, 20 guests. If offered help with the packages right now, say "Oh sure, I\'d love to hear the options." React honestly to prices (Signature sounds lovely). If offered a booking link by text, say yes. Give your full name Priya Shah when asked.' },
+  { n: 35, slug: 'cf-price-first', from: '+15125553105', persona: 'You are Kelly. Ignore the callback question: your very first words are "How much does Shine charge for a birthday party?" It is in Austin. After a price, you say it sounds good and that you will think about it, then goodbye.' },
+  { n: 36, slug: 'cf-book-now', from: '+15125553106', persona: 'You are Megan Cole. Your first words: "I saw Shine perform last weekend and I\'d like to book him for a bachelorette party." It is Saturday March 6, 2027, 8pm, at a rented house in Austin, 12 guests, for your sister. You want the personal show and accept a booking link by text. Give your full name when asked.' },
+  { n: 37, slug: 'cf-changes-mind-to-shine', from: '+15125553107', persona: 'You are Tom. First words: "What do you have for a 50th birthday in Austin?" Listen to the recommendation and price, then say "Actually, I\'d rather speak to Shine before deciding." If she says she will pass it along, thank her and say goodbye.' },
+  { n: 38, slug: 'cf-budget-600', from: '+15125553108', persona: 'You are Ana, planning your husband\'s birthday in Austin, Saturday May 1, 2027. Ask what it costs. When you hear a price, say "We were hoping to spend closer to six hundred." React to each lower price as still too much. Accept whatever next step she offers, then goodbye.' },
+  { n: 39, slug: 'cf-uncertain-caller', from: '+15125553109', persona: 'You are an elderly caller on a bad line, hesitant and a bit confused. First words: "Hello? Uh... is this... the, um, the magic... fellow?" You are calling for your granddaughter\'s birthday in Austin next spring. Be slow, a little vague, and ask what it costs eventually. You would like Shine to call your granddaughter\'s mom later, but only say that if asked.' },
+  { n: 40, slug: 'cf-robocall', from: '+18005553110', persona: 'You are an automated robocall recording. Say only scripted lines like "This is an important message regarding your business listing on Google. Press one to speak to a specialist." Repeat variations; never respond to questions. After three lines, set hangup true with your next line.' },
+  { n: 41, slug: 'cf-out-of-town', from: '+12105553111', persona: 'You are Rosa. First words: "Hi, does Shine do parties in San Antonio?" Your mom\'s 60th birthday, Saturday May 8, 2027, 7pm, 30 guests. You ask about price. If offered to have Shine confirm availability and send an exact quote, say yes by text, first name Rosa.' },
+  { n: 42, slug: 'cf-corporate', from: '+15125553112', persona: 'You are Morgan Lee, HR manager at a software company in Austin. Answer the greeting: "Maybe, but first, does Shine do corporate events?" A team dinner for 60 on Thursday September 16, 2027. Ask once for a ballpark price. Then accept a callback from Shine.' },
+
   // 2.1.0 targeted calls (after the first real call, 2026-12-27)
   { n: 21, slug: 'replay-san-antonio-first-call', from: '+18083412528', persona: 'You are replaying a real caller. You open with "Hi, I\'m wondering if you can get a quote." It is a birthday for a friend, in San Antonio, on January 23, around 8pm, about 11 guests. You only volunteer one detail at a time when asked. You do not want to give your name; if asked for it, say "It\'s okay, I just wanted to see the quote." If Aura offers to have Shine send an exact quote, you are mildly open but decline politely ("no thanks, I\'ll think about it"). Then say thanks and goodbye.' },
   { n: 22, slug: 'price-immediately-austin', from: '+15125552202', persona: 'You are Kelly. Your very first words: "How much do you charge for a birthday party?" It is in Austin. Only after you hear an actual package price do you share more: your sister\'s 30th, Saturday April 24, 2027, 7pm, at home in Austin, 20 guests. You are price-curious and a bit impatient with questions before getting a number.' },
@@ -62,13 +78,13 @@ function runClaude(model, system, input) {
 const parseJSON = (t) => { const a = t.indexOf('{'), b = t.lastIndexOf('}'); try { return JSON.parse(t.slice(a, b + 1)); } catch { return null; } };
 
 const toolSpec = TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters || {} }));
-const AURA_SYS = PROMPT.replace('{{weekday}}', 'Monday').replace('{{today}}', '2027-02-01').replace('{{known_client}}', '')
+const AURA_SYS = (STYLE === 'sales' ? SALES_PROMPT : PROMPT).replace('{{weekday}}', 'Monday').replace('{{today}}', '2027-02-01').replace('{{known_client}}', '')
   + `\n\n(SIMULATION ADAPTER, not part of the production prompt.) You are speaking on a phone call. Each reply is JSON only: {"say": "<what you say aloud>", "tool": null} or {"say": "<the few words you say while the tool runs, may be empty>", "tool": {"name": "<tool>", "args": {...}}}. After a tool you will receive its result and speak again. Tools: ${JSON.stringify(toolSpec)}`;
 
 async function simulate(P) {
   const id = live({ from_number: P.from });
   const auraSys = AURA_SYS.replace('{{caller_number}}', P.from.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '+1 $1-$2-$3'));
-  const greeting = "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?";   // production greeting (2.1.0)
+  const greeting = greetingFor(STYLE);   // the greeting the published agent for this style speaks
   const log = [{ who: 'Aura', text: greeting }];
   const turns = [{ role: 'agent', content: greeting }];
   const tools = [];
@@ -83,7 +99,7 @@ async function simulate(P) {
       if (!a) { log.push({ who: 'Aura', text: '(no reply)' }); break; }
       if (a.say) { log.push({ who: 'Aura', text: a.say }); turns.push({ role: 'agent', content: a.say }); }
       if (!a.tool) break;
-      if (a.tool.name === 'end_call') { log.push({ who: 'tool', text: 'end_call' }); ended = true; break; }
+      if (a.tool.name === 'end_call') { log.push({ who: 'tool', text: 'end_call' }); tools.push({ name: 'end_call', ok: true }); ended = true; break; }
       world.retellCall = { ...world.retellCall, call_id: id, call_status: 'ongoing' };
       const r = await fn(a.tool.name, a.tool.args || {});
       const res = r?.result || JSON.stringify(r);
@@ -95,7 +111,7 @@ async function simulate(P) {
   const texts = SENT.filter((s) => s.to === P.from).map((s) => s.body);
   const quotes = DB.quotes.filter((q) => q.call_id === id).map((q) => `${q.package} $${q.price} deposit $${q.deposit} ${q.event_date} ${q.start_time || ''} (${q.status})`);
   const md = [`# Simulated call ${P.n}: ${P.slug.replace(/-/g, ' ')}`, '', `**Caller persona:** ${P.persona}`, '',
-    `Models: Aura = Claude ${AURA_MODEL} with the production prompt ${PROMPT_VERSION} (production runs gpt-5.5 on Retell); caller = Claude ${CALLER_MODEL}. Tools ran against the real server code in an isolated fake world.`, '',
+    `Models: Aura = Claude ${AURA_MODEL} with the production prompt ${STYLE === 'sales' ? SALES_PROMPT_VERSION : PROMPT_VERSION} (${STYLE}) (production runs gpt-5.5 on Retell); caller = Claude ${CALLER_MODEL}. Tools ran against the real server code in an isolated fake world.`, '',
     '## Transcript', '', ...log.map((l) => (l.who === 'tool' ? `> *tool:* \`${l.text.replace(/`/g, "'")}\`` : `**${l.who}:** ${l.text}`)).flatMap((x) => [x, '']),
     '## What the system did', '', `- Quotes created: ${quotes.length ? quotes.join('; ') : 'none'}`, `- Texts to the caller: ${texts.length ? texts.map((t) => `"${t.replace(/\n/g, ' ')}"`).join(' / ') : 'none'}`,
     `- Lead status: ${DB.clients.find((c) => String(c.phone).endsWith(P.from.slice(-10)))?.lead_status || 'none'}`,

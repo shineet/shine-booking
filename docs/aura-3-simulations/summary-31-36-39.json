@@ -1,0 +1,26 @@
+[
+ {
+  "n": 31,
+  "slug": "cf-callback-only",
+  "turns": 7,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ },
+ {
+  "n": 36,
+  "slug": "cf-book-now",
+  "turns": 17,
+  "flags": [],
+  "quotes": 1,
+  "texts": 1
+ },
+ {
+  "n": 39,
+  "slug": "cf-uncertain-caller",
+  "turns": 16,
+  "flags": [],
+  "quotes": 0,
+  "texts": 0
+ }
+]

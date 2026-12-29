@@ -19,7 +19,7 @@ async function postCall(from, data, tools = []) {
   const id = `call_fn${String(++n).padStart(8, '0')}`;
   world.retellCall = { call_id: id, agent_id: 'agent_line', call_status: 'ended', metadata: { line: 'business', mode: 'available' }, from_number: from,
     call_analysis: { custom_analysis_data: { client_kind: 'private', ...data }, call_summary: 'test' },
-    transcript_object: [{ role: 'agent', content: "Hi, I'm Aura. This call is recorded so Shine has your details. How can I help?" }, { role: 'user', content: 'Hi.' }], transcript_with_tool_calls: tools };
+    transcript_object: [{ role: 'agent', content: "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?" }, { role: 'user', content: 'Hi.' }], transcript_with_tool_calls: tools };
   await call(voice, { query: { step: 'retell' }, body: { event: 'call_analyzed', call: { call_id: id } } });
   const c = DB.clients.find((x) => String(x.phone || '').endsWith(from.slice(-10)));
   return { c, a: c && DB.lead_assessments.find((x) => x.client_id === c.id) };
@@ -169,14 +169,14 @@ await t(21, 'Prompt: price check once after a quote, range kept apart, reactions
 });
 await t(22, 'Quality: repeated price question, ignored objection and "you\'re booked" without a link are flagged', async () => {
   const q = "Is that within the budget you had in mind?";
-  const turns = [{ role: 'agent', content: "Hi, I'm Aura. This call is recorded so Shine has your details." }, { role: 'user', content: 'Price for a birthday in Austin?' },
+  const turns = [{ role: 'agent', content: "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details." }, { role: 'user', content: 'Price for a birthday in Austin?' },
     { role: 'agent', content: `Signature is fifteen hundred dollars. ${q}` }, { role: 'user', content: "That's more than I expected." },
     { role: 'agent', content: 'What date is the party?' }, { role: 'user', content: 'Saturday.' }, { role: 'agent', content: q }, { role: 'user', content: 'Hmm.' }, { role: 'agent', content: `${q} You're all booked!` }];
   const f = checkCall(turns).flags;
   assert.ok(f.includes('price_question_repeated'), f.join()); assert.ok(f.includes('objection_ignored'), f.join()); assert.ok(f.includes('acceptance_as_booking'), f.join());
 });
 await t(23, 'Quality: no price check across a long conversation after the quote is flagged', async () => {
-  const turns = [{ role: 'agent', content: "Hi, I'm Aura. This call is recorded so Shine has your details." }, { role: 'user', content: 'Price for a birthday in Austin?' },
+  const turns = [{ role: 'agent', content: "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details." }, { role: 'user', content: 'Price for a birthday in Austin?' },
     { role: 'agent', content: "Signature is fifteen hundred dollars. Who is it for?" }, { role: 'user', content: 'My sister.' },
     { role: 'agent', content: 'What date?' }, { role: 'user', content: 'April 24.' }, { role: 'agent', content: 'And how many guests?' }, { role: 'user', content: 'Twenty.' }];
   assert.ok(checkCall(turns).flags.includes('price_acceptance_missing'));

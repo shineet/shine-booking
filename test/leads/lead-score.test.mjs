@@ -15,7 +15,7 @@ const api = (step, body = {}) => call(voice, { query: { step }, body: { token, .
 // A finished Aura call, as Retell posts it, with the analysis fields the 2.2 assessment reads.
 async function postCall(id, from, data, tools = []) {
   world.retellCall = { call_id: id, agent_id: 'agent_line', call_status: 'ended', metadata: { line: 'business', mode: 'available' }, from_number: from,
-    call_analysis: { custom_analysis_data: data, call_summary: 'test' }, transcript_object: [{ role: 'agent', content: "Hi, I'm Aura. This call is recorded so Shine has your details. How can I help?" }, { role: 'user', content: 'Hi.' }],
+    call_analysis: { custom_analysis_data: data, call_summary: 'test' }, transcript_object: [{ role: 'agent', content: "Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?" }, { role: 'user', content: 'Hi.' }],
     transcript_with_tool_calls: tools };
   await call(voice, { query: { step: 'retell' }, body: { event: 'call_analyzed', call: { call_id: id } } });
   return DB.clients.find((c) => String(c.phone || '').endsWith(from.slice(-10)));

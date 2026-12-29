@@ -7,6 +7,7 @@ import { PACKAGES as POLICY_PACKAGES, POLICY_VERSION, eventEligible, inServiceAr
 import { fromOutcome, canMove } from '../lib/lead-status.js';
 import { checkCall, reviewCall, REVIEW_FLAGS } from '../lib/call-quality.js';
 import { tokenValid } from '../lib/dashboard-token.js';
+import { greetingFor } from '../lib/aura-prompt.js';
 import { funnel, currentAcceptance, normalizeAcceptance, STAGES, ACCEPTANCE, OUTCOMES, STAGE_LABELS, ACCEPTANCE_LABELS, OUTCOME_LABELS } from '../lib/funnel.js';
 import { assess, profitSettings, CLASS_LABELS } from '../lib/lead-score.js';
 import { checkEventDate, clarifyResult } from '../lib/date-check.js';
@@ -320,9 +321,10 @@ async function registerRetell(from, known, mode = 'available') {
   const now = new Date();
   const first = known && !isPlaceholderName(known.name) ? known.name.split(/\s+/)[0] : '';
   // Aura 2.0 greeting (Shine 2026-12-25): transparent that she is an A.I., premium and welcoming.
-  const greeting = first
-    ? `Hi ${first}, welcome back! I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?`
-    : `Hi, I'm Aura, Shine the Mentalist's A.I. booking assistant. This call is recorded so Shine has your details. How can I help?`;
+  // Customer-first (2026-12-29): both styles' greetings go with every call; the published agent speaks its own
+  // ({{greeting}} for the 2.2.0 sales agent, {{greeting_cf}} for 3.x), so the opening always matches the live prompt.
+  const greeting = greetingFor('sales', first);
+  const greetingCf = greetingFor('customer_first', first);
   const ob = await openAssignmentFor(from).catch(() => null);
   const obText = ob ? ' Shine already has a booking conversation open with this caller through his assistant. Do not quote any price, package or discount and do not send a booking link, whatever they say they were offered: take their message, say Shine will get back to them today, and use request_callback.' : '';
   if (ob) pushShine('Outbound lead called the business line', `${known?.name || prettyNumber(from)} called in. Aura takes a message only; no prices.`, known?.id || null);
@@ -332,7 +334,7 @@ async function registerRetell(from, known, mode = 'available') {
       agent_id: RETELL_AGENT, from_number: from, to_number: BUSINESS, direction: 'inbound',
       metadata: { line: 'business', client_id: known?.id || null, mode, policy: POLICY_VERSION },
       retell_llm_dynamic_variables: {
-        greeting, known_client: knownText, caller_number: prettyNumber(from),
+        greeting, greeting_cf: greetingCf, known_client: knownText, caller_number: prettyNumber(from),
         today: now.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }),
         weekday: now.toLocaleDateString('en-US', { timeZone: 'America/Chicago', weekday: 'long' }),
       },
@@ -584,26 +586,58 @@ async function requestTravelBooking(call, a) {
 
 // A callback request. No calendar slots are configured (CALLBACK_WINDOWS is empty), so Aura never confirms a time:
 // she takes their preferred time as a request and Shine (or his app) confirms.
+// Customer-first (2026-12-29): no details are required; the alert reads as a short card (who, event, where, when,
+// guests, what they prefer, pricing, next action). A caller who already has an open callback from an earlier call
+// updates that one instead of getting a second task and a second alert.
+const CB_PREFS = { personal: 'Wants to speak with Shine personally', details_shared: 'Shared event details; wants Shine to call', after_assistance: 'Talked with Aura, then asked for Shine' };
+export function callbackCard(a = {}, { from = '', when = '' } = {}) {
+  const v = (x, n = 60) => String(x || '').trim().slice(0, n);
+  const pref = CB_PREFS[a.preference] || '';
+  const who = v(a.name) || prettyNumber(from);
+  const lines = [
+    `Customer: ${who}`,
+    v(a.event_type) && `Event: ${v(a.event_type)}`,
+    v(a.city) && `Location: ${v(a.city)}`,
+    v(a.event_date) && `Date: ${/^\d{4}-\d{2}-\d{2}$/.test(v(a.event_date)) ? humanDay(v(a.event_date)) : v(a.event_date)}`,
+    v(a.guests) && `Guests: about ${v(a.guests, 8)}`,
+    pref && `Preference: ${pref}`,
+    when && `Prefers: ${when}`,
+    `Pricing: ${v(a.pricing) || 'not discussed'}`,
+    `Next: call ${v(a.name) ? v(a.name).split(/\s+/)[0] : 'them'} back`,
+  ].filter(Boolean);
+  return { title: a.preference === 'personal' ? 'Personal callback requested' : 'Callback requested', body: lines.join('\n') };
+}
 async function requestCallback(call, a) {
   const from = call.from_number || '';
   const when = String(a.preferred_time || '').trim().slice(0, 80);
-  const topic = String(a.topic || '').trim().slice(0, 200);
   const name = String(a.name || '').trim().slice(0, 60);
+  const facts = [a.event_type, a.city, a.event_date && `date ${a.event_date}`, a.guests && `${String(a.guests).slice(0, 8)} guests`, a.pricing && `pricing: ${a.pricing}`].map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+  const topic = (String(a.topic || '').trim() || facts || (a.preference === 'personal' ? 'Wants to speak with Shine personally' : '')).slice(0, 200);
   const number = last10(a.callback_number || '').length === 10 ? a.callback_number : from;
   const job = (async () => {
     const st = { f: { name, notes: `Callback requested${when ? ` (${when})` : ''}${topic ? `: ${topic}` : ''}`, callback: number }, sid: String(call.call_id).slice(-10), c: call.metadata?.client_id || null };
     const client = await saveLead(st, from).catch(() => null);
     if (client?.id) await setLead(client.id, { lead_status: 'callback_requested', owner: 'shine', next_action: `Call back${when ? ` (${when})` : ''}${topic ? `: ${topic}` : ''}`.slice(0, 200), last_contact_at: new Date().toISOString() });
+    // An open callback for this caller from an EARLIER call (last 14 days): update it, alert once.
+    if (client?.id) {
+      const since = new Date(Date.now() - 14 * 86400e3).toISOString();
+      const open = await sbq(`callbacks?client_id=eq.${client.id}&kind=eq.callback&status=eq.requested&call_id=neq.${encodeURIComponent(call.call_id)}&created_at=gte.${encodeURIComponent(since)}&select=id&order=created_at.desc&limit=1`).catch(() => null);
+      if (Array.isArray(open) && open[0]) {
+        await sbq(`callbacks?id=eq.${encodeURIComponent(open[0].id)}`, { method: 'PATCH', body: JSON.stringify({ ...(when ? { requested_window: when } : {}), ...(topic ? { topic } : {}), phone: number, updated_at: new Date().toISOString() }) }).catch(() => {});
+        return;
+      }
+    }
     // A second request_callback in the same call (simulated call 7) updates the row; Shine is alerted once.
     const seen = await upsertRequest(call, 'callback', { client_id: client?.id || null, requested_window: when || undefined, topic: topic || undefined, phone: number });
     if (seen === 'updated') return;
-    await pushShine('Callback requested', `${name || prettyNumber(from)}${when ? `, prefers ${when}` : ''}${topic ? `: ${topic}` : ''}`, client?.id || null);
+    const card = callbackCard({ ...a, name }, { from, when });
+    await pushShine(card.title, card.body, client?.id || null);
   })().catch((e) => console.error('voice callback job', e.message));
   const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
   if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job); else await job;
   const slots = CALLBACK_WINDOWS.length > 0;
-  console.log('voice fn request_callback', when || '-');
-  return { result: slots ? 'REQUESTED.' : `REQUESTED: Shine has the request${when ? ` for ${when}` : ''}. Do NOT say a time is confirmed or scheduled. Say you have passed on their preferred time and Shine will reach out to confirm.` };
+  console.log('voice fn request_callback', when || '-', a.preference || '-');
+  return { result: slots ? 'REQUESTED.' : `REQUESTED: Shine has the request${when ? ` for ${when}` : ''}. Do NOT say a time is confirmed or scheduled, and never say when he will call. Say you have let Shine know${when ? ' and passed on their preferred time' : ''}.` };
 }
 
 // A short text summary of what was discussed, only after the caller said yes to receiving it.
@@ -695,6 +729,26 @@ async function textTo(to, body) {
 }
 
 // call_analyzed from Retell: read the call back from Retell (never trust the posted body), then lead + text + push.
+/**
+ * The caller's interaction preference for one call (customer-first, 2026-12-29), from the post-call analysis with the
+ * tool results as the facts: a booking link sent means they chose to book with Aura; a callback the tools never
+ * recorded is not a callback. Willingness to talk to Aura is never taken as permission to text or email.
+ */
+export function interactionPref({ pick = () => '', yes = () => false, linkSent = false, callback = false, spam = false } = {}) {
+  const PREFS = ['personal_callback', 'details_for_callback', 'ai_information', 'ai_booking', 'undecided', 'unknown'];
+  let p = PREFS.includes(pick('interaction_preference')) ? pick('interaction_preference') : 'unknown';
+  if (spam) p = 'unknown';
+  else if (linkSent) p = 'ai_booking';
+  else if (['personal_callback', 'details_for_callback'].includes(p) && !callback) p = 'undecided';
+  else if (callback && ['unknown', 'undecided'].includes(p)) p = (pick('event_type') ? 'details_for_callback' : 'personal_callback');
+  const resp = ['accepted', 'declined', 'not_offered'].includes(pick('assist_response')) ? pick('assist_response') : null;
+  const fu = ['text', 'email', 'call', 'none', 'unknown'].includes(pick('followup_permission')) ? pick('followup_permission') : 'unknown';
+  return { interaction_pref: p, assist_offered: yes('assist_offered') || resp === 'accepted' || resp === 'declined',
+    assist_accepted: resp === 'accepted' ? true : resp === 'declined' ? false : null,
+    prefers_human: yes('prefers_human'), ai_discomfort: yes('ai_discomfort'), callback_requested: !!callback,
+    followup_permission: yes('declined_contact') ? 'none' : fu };
+}
+
 async function retellDone(body) {
   if (body?.event !== 'call_analyzed') return 'ignored';
   const id = String(body?.call?.call_id || '');
@@ -775,6 +829,10 @@ async function retellDone(body) {
     flags: det.flags, policy_version: c.metadata?.policy || null,
     transcript, summary: c.call_analysis?.call_summary ? String(c.call_analysis.call_summary).slice(0, 1000) : null };
   await sbq('aura_calls', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify(row) }).catch((e) => console.error('voice aura_calls', e.message));
+  // Customer-first (2026-12-29): how the caller chose to be helped. A separate write, so the call row above is saved
+  // even before migrations/2026-12-29-customer-first.sql has run.
+  const pref = interactionPref({ pick, yes, linkSent, callback, spam: yes('spam') });
+  await sbq(`aura_calls?call_id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(pref) }).catch(() => {});
   // Lead assessment (internal, for Shine only). Signals the call analysis already produced; the arithmetic is code.
   if (client?.id && !pick('spam')) {
     const digits = (x) => { const n = Number(String(x || '').replace(/[^\d.]/g, '')); return n > 0 ? Math.round(n) : null; };
@@ -1181,6 +1239,35 @@ export async function analytics({ from, to }, deps = {}) {
       local: conv((r) => !r.economics?.travel?.outOfTown), outOfTown: conv((r) => !!r.economics?.travel?.outOfTown),
       outcomes: Object.fromEntries(OUTCOMES.map((k) => [k, rows.filter((x) => (x.lead_outcome || 'active') === k).length])) };
   })();
+  // Customer preferences (customer-first, 2026-12-29). Its own query: until the migration adds the columns it fails
+  // quietly and the block is left out, so nothing else here breaks.
+  const prefRows = await q(`aura_calls?${range(start, end)}&handled_by=eq.aura&select=call_id,client_id,outcome,lead_status,duration_sec,flags,interaction_pref,assist_offered,assist_accepted,prefers_human,ai_discomfort,callback_requested,link_sent&limit=2000`).catch(() => null);
+  const preferences = await (async () => {
+    if (!Array.isArray(prefRows)) return null;
+    const spamCall = (c) => c.outcome === 'spam' || c.lead_status === 'spam';
+    const genuine = prefRows.filter((c) => !spamCall(c) && c.interaction_pref && c.interaction_pref !== 'unknown');
+    const ids = [...new Set(genuine.map((c) => c.client_id).filter(Boolean))];
+    const cl = ids.length ? await q(`clients?id=in.(${ids.slice(0, 300).join(',')})&select=id,lead_status&limit=300`).catch(() => []) : [];
+    const status = Object.fromEntries(cl.map((c) => [c.id, c.lead_status]));
+    const bookedNow = (c) => ['booking_confirmed', 'booked'].includes(status[c.client_id]);
+    const viaAura = (c) => bookedLeads.has(c.client_id);
+    const kinds = ['personal_callback', 'details_for_callback', 'ai_information', 'ai_booking', 'undecided'];
+    const by = Object.fromEntries(kinds.map((k) => { const g = genuine.filter((c) => c.interaction_pref === k);
+      return [k, { calls: g.length, booked: g.filter(bookedNow).length, pct: g.length ? Math.round(g.filter(bookedNow).length / g.length * 100) : null, avgDurationSec: avg(g, 'duration_sec') }]; }));
+    const cbIds = new Set(genuine.filter((c) => c.callback_requested).map((c) => c.client_id).filter(Boolean));
+    return {
+      genuineCalls: genuine.length, spamFiltered: prefRows.filter(spamCall).length,
+      callbackRequests: genuine.filter((c) => c.callback_requested).length,
+      sharedDetails: by.details_for_callback.calls, aiInformation: by.ai_information.calls, aiBooking: by.ai_booking.calls,
+      assistOffered: genuine.filter((c) => c.assist_offered).length, assistAccepted: genuine.filter((c) => c.assist_accepted === true).length,
+      assistDeclined: genuine.filter((c) => c.assist_accepted === false).length,
+      prefersHuman: genuine.filter((c) => c.prefers_human).length, aiDiscomfort: genuine.filter((c) => c.ai_discomfort).length,
+      frustration: genuine.filter((c) => (c.flags || []).includes('customer_frustration')).length,
+      bookedViaAura: new Set(genuine.filter(viaAura).map((c) => c.client_id)).size,
+      bookedByShineAfterCallback: [...cbIds].filter((id) => ['booking_confirmed', 'booked'].includes(status[id]) && !bookedLeads.has(id)).length,
+      byPreference: by,
+    };
+  })();
   const money = pays.filter((p) => p.resolution !== 'refunded' && p.resolution !== 'refunded_outside_stripe');   // refunded money is not collected; dismissed (kept) money still is
   return {
     source: 'live',
@@ -1200,6 +1287,7 @@ export async function analytics({ from, to }, deps = {}) {
       paymentsCollected: Math.round(money.reduce((n, p) => n + (p.amount_cents || 0), 0) / 100) },
     qualification,
     funnel: funnelBlock,
+    preferences,
     packages: Object.fromEntries(['deluxe', 'deluxe30', 'signature', 'premium'].map((k) => [k, booked.filter((x) => x.package === k).length])),
     followups: { enabled: (cfg[0] || {}).followups_enabled === true, sent: fups.filter((f) => f.status === 'sent' && f.quote_id).length, conversions: booked.filter((x) => quotedFups.has(x.id)).length },
     lost: Object.entries(lostMap).map(([k, count]) => ({ reason: k.split('|')[0], source: k.split('|')[1], count })).sort((a, b) => b.count - a.count),
@@ -1217,6 +1305,7 @@ export async function analytics({ from, to }, deps = {}) {
       totalCollected: 'All money received through Stripe in this range (deposits plus balances), excluding payments you marked refunded.',
       paymentsCollected: 'Same as total collected (kept for older app builds).',
       answeredByShine: 'Calls you took yourself by pressing 1.',
+      preferences: 'Customer preferences: calls Aura answered in this range, spam left out. Genuine calls = calls with a known preference (spam, silence and too-short calls excluded); every count below is out of genuine calls. A callback request is a choice, not a lost sale or dislike of A.I.: "Uncomfortable with A.I." counts only callers who said so. Booked via Aura = callers whose booking link from Aura is now booked. Booked by you after a callback = callers who asked for a callback and are booked now, not through an Aura link. Conversion by preference = calls with that preference whose caller is booked now / calls with that preference. Average length is per call.',
       funnel: 'Sales funnel: unique leads first assessed in this range, each counted once. Reached = the furthest verified stage a lead got to (history); Now = where leads stand today (current pipeline). Step conversion = leads that reached the next stage / leads that reached this one. Overall = converted / all leads in the cohort. Price acceptance rates: leads quoted a specific package price / those with each reaction (unknown included). Converted means a confirmed booking or payment, never a verbal yes. Lost reasons that were inferred are not facts.',
       qualification: 'Internal lead assessments made in this range. Estimated opportunity value is the quoted price of open high-priority and potential leads, an estimate, not booked revenue or money collected. Lost to price counts only reasons the caller said (observed) apart from guesses (inferred).',
     },
