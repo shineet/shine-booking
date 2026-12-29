@@ -29,13 +29,15 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.3.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
-  assert.equal(PROMPT_VERSION, '3.3.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.3.1 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
+  assert.equal(PROMPT_VERSION, '3.3.1'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
-  assert.equal(OPEN, "Hi! Thanks for calling Shine the Mentalist. I'm Aura, Shine's A.I. personal assistant, and this call is recorded so Shine has your details. Shine is unable to take your call right now. Would you like me to have him call you back?");
-  assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, welcome back! Thanks for calling/);
+  assert.equal(OPEN, "Thanks for calling Shine the Mentalist! Shine's not available right now. This is Aura, his A.I. assistant. Would you like him to give you a call back?");
+  assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, thanks for calling! /);
   assert.match(greetingFor('sales'), /How can I help\?$/);
-  for (const g of [OPEN, greetingFor('sales')]) { assert.match(g, /A\.I\./); assert.match(g, /recorded/); assert.doesNotMatch(g, /[—–]/); }
+  for (const g of [OPEN, greetingFor('sales')]) { assert.match(g, /A\.I\./); assert.doesNotMatch(g, /[—–]/); }
+  assert.match(greetingFor('sales'), /recorded/); assert.ok(OPEN.split(' ').length <= 28, 'short greeting');
+  assert.ok(PROMPT.includes('If they ask whether the call is recorded, say yes'), 'honest when asked');
   assert.doesNotMatch(PROMPT, /[—–]/); assert.doesNotMatch(OPEN, /travel|perform|meeting|show tonight/i);
   // the sales prompt still has its own rules, untouched
   assert.match(SALES_PROMPT, /^You are Aura, Shine's A\.I\. booking assistant\./); assert.match(SALES_PROMPT, /4\. THE CUSTOMER'S EXPERIENCE/);
@@ -230,7 +232,7 @@ await t(22, 'Returning customer: greeted by first name from verified CRM data, f
   reset(); DB.clients.push({ id: crypto.randomUUID(), name: 'Jennifer Ortiz', phone: '+15125550322', event_type: 'bachelorette party', event_date: '2027-02-06' });
   await twilio({}, { From: '+15125550322', CallSid: 'CA322' });
   const v = world.retellCallsSeen.at(-1).retell_llm_dynamic_variables;
-  assert.match(v.greeting_cf, /^Hi Jennifer, welcome back! Thanks for calling Shine the Mentalist\. I'm Aura, Shine's A\.I\. personal assistant/);
+  assert.match(v.greeting_cf, /^Hi Jennifer, thanks for calling! Shine's not available right now\. This is Aura, his A\.I\. assistant/);
   assert.match(v.known_client, /do not ask for it again/); assert.match(PROMPT, /Skip anything already on file/);
 });
 await t(23, 'Existing customer asking about a booking: a message for Shine, no sale', async () => {

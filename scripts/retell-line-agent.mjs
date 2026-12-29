@@ -54,7 +54,7 @@ const agentBody = (llm_id) => ({
   agent_name: 'Aura: business line',
   version_description: `Aura ${STYLE_VERSION} (${STYLE})`,
   response_engine: { type: 'retell-llm', llm_id },
-  voice_id: VOICE, voice_model: 'eleven_multilingual_v2', voice_temperature: 1.35,   // 2026-12-29 Shine: "flat tone": multilingual v2 is the most natural model Retell accepts (turbo is silently turned into flash), more expressive than flash and a higher temperature varies the delivery (v3 sounded slow and artificial)
+  voice_id: VOICE, voice_model: 'eleven_v4_turbo', voice_temperature: 1.35,   // 2026-12-29 Shine picked v4 turbo (sample E) over v3 conversational for expression. Before: 2026-12-29 Shine: "flat tone": multilingual v2 is the most natural model Retell accepts (turbo is silently turned into flash), more expressive than flash and a higher temperature varies the delivery (v3 sounded slow and artificial)
   // Backchannel: small "mm-hmm", "yeah" while they talk, like a person listening (Shine 2026-12-24: more personable).
   // 2026-12-24: backchannel off again (her "mm-hmm"s landed awkwardly mid-sentence); slightly slower to jump in.
   // Words the speech recognizer should expect (2026-12-29 test call: "Thankappan" was heard as "Pankapan", "Shine" as "No shine").
