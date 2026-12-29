@@ -101,3 +101,9 @@ All run in the isolated fake world: nothing real is texted, emailed, charged or 
   longer count as Shine taking over an Aura conversation.
 - Phone follow-ups skip anyone Aura is already following up, and keep Aura's hours (Sunday from noon).
 - One price brief for every writer outside Aura's engine: PRICE_BRIEF in lib/aura-policy.js.
+- Identity (Shine 2026-12-28: "I want it be Shine. Not as someone else on my behalf."): Aura's texts and emails are
+  written as Shine in the first person ("Hi Dana! Shine here."), never "Shine the Mentalist's team". If a customer
+  sincerely asks whether it is a bot or really Shine typing, she never denies it (the denies_ai check stays). The
+  phone voice is still Aura, introduced as Shine's A.I. assistant.
+- Research looks the person up again (social media) to identify them; price position still comes from the event
+  facts only, never from personal characteristics.

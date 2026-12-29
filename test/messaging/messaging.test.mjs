@@ -313,7 +313,7 @@ await scenario('S9', 'Plain-language opt-out: one confirmation, then silence eve
   await app('ob-action', { id, action: 'send-first' });
   await sms('please stop texting me, we booked someone');
   assert.equal(toCustomer().length, 2);
-  assert.match(toCustomer()[1].body, /won't hear from us again/);
+  assert.match(toCustomer()[1].body, /won't hear from me again/);
   assert.equal(row(id).status, 'opted_out');
   const r = await app('ob-action', { id, action: 'send-manual', channel: 'sms', text: 'One more thing!' });
   assert.match(r.error, /asked not to be contacted/);
@@ -359,7 +359,7 @@ await scenario('S12', 'Shine writes himself (app chat or his phone): Aura steps 
   assert.equal(toCustomer().length, 1, 'Aura did not answer');
   assert.ok(pushes().some((e) => /Jennifer Lane replied/.test(e.text)));
   assert.equal(aiCalls.length, 0);
-  script([(b) => { assert.match(b.messages[0].content, /SHINE HIMSELF: Hey Jen, Shine himself here/); assert.match(b.messages[0].content, /Shine handled the conversation personally/); return { content: [{ type: 'text', text: 'So glad! Shine will bring the camera. Is it at home or a venue?' }], usage: {} }; }]);
+  script([(b) => { assert.match(b.messages[0].content, /SHINE HIMSELF: Hey Jen, Shine himself here/); assert.match(b.messages[0].content, /Shine typed some messages personally/); return { content: [{ type: 'text', text: 'So glad! Shine will bring the camera. Is it at home or a venue?' }], usage: {} }; }]);
   const r = await app('ob-action', { id, action: 'resume-aura' });
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(toCustomer().length, 2, JSON.stringify(r) + JSON.stringify(events(id).slice(-4)));
