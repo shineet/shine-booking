@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.3.3 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
-  assert.equal(PROMPT_VERSION, '3.3.3'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.3.4 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
+  assert.equal(PROMPT_VERSION, '3.3.4'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Thanks for calling Shine the Mentalist! Shine's not available right now. This is Aura, his A.I. assistant. Would you like him to give you a call back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, thanks for calling! /);
@@ -400,6 +400,13 @@ await t(37, '3.3.3: a price question with no details gets no figure: every show 
   assert.ok(!PROMPT.includes('give the range at once'), 'no instant ballpark');
   assert.ok(SALES_PROMPT.includes('You do not need their full details before sharing that range.'), '2.2.0 untouched');
   for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price']) assert.ok(PROMPT.includes(k), 'kept: ' + k);
+});
+
+await t(38, '3.3.4: a booking-process question is not a price request; no internal Short Deluxe rule; mind reading is not "the heart of it"', async () => {
+  for (const k of ['is NOT a request for the price and NOT a yes: answer it without any price', 'a deposit of half the package price', 'then ask (4) again. The order holds', 'no price before (3) and (4) are answered, unless they asked for it.',
+    "Never explain when it is offered: present it simply as Shine's shortest show, at his lowest price."])
+    assert.ok(PROMPT.includes(k), k);
+  assert.ok(!PROMPT.includes('heart of it'), 'no mind-reading-first example');
 });
 
 const failed = results.filter((r) => r[1] !== 'pass');
