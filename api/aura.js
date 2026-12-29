@@ -1,4 +1,4 @@
-// Aura (2026-11-30): read only, except the family calendar note (2026-12-02, family_note_save). Shine's assistant on his Mac mini asks "any new magic leads today?", "when is my next
+// Aura (2026-11-30): read only (calls Aura answered too, 2026-12-29), except the family calendar note (2026-12-02, family_note_save). Shine's assistant on his Mac mini asks "any new magic leads today?", "when is my next
 // show?". Its own key (AURA_READ_TOKEN). Writes only where marked: the family note, a Bark or GigSalad lead, and lead reply drafts
 // (sent only on Shine's own "send it").
 import crypto from 'node:crypto';
@@ -61,6 +61,22 @@ export default async function handler(req, res) {
         // me and Nadia and kids. I want to have read and write access in Aura for all"). The one place this key may WRITE:
         // the family_note row (the same text family.html edits). Writes say which version they read (updated_at), so an
         // edit made meanwhile on family.html is never overwritten.
+        // Calls Aura answered on the business line (2026-12-29, Shine: "find out who called and how aura answered"; the call
+        // log only took the dashboard token, so Aura on the mini could not read it). Read only. By number, by id, or since a
+        // day; the transcript in full only for one call.
+        if (body.what === 'calls') {
+          const digits = String(body.number || '').replace(/[^0-9]/g, '').slice(-10);
+          const id = String(body.call_id || '').replace(/[^\w:.-]/g, '').slice(0, 90);
+          const since = /^\d{4}-\d{2}-\d{2}$/.test(body.since || '') ? body.since : new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+          const cols = 'call_id,created_at,started_at,from_number,handled_by,outcome,duration_sec,lead_status,client_id,summary,callback,flags';
+          const filter = id ? `call_id=eq.${encodeURIComponent(id)}` : digits.length === 10 ? `from_number=like.*${digits}` : `created_at=gte.${since}`;
+          const rows = await sb(`aura_calls?${filter}&order=created_at.desc&limit=${Math.min(Number(body.limit) || 10, 30)}&select=${cols}${id || digits.length === 10 ? ',transcript' : ''}`);
+          const ids = [...new Set(rows.map((r) => r.client_id).filter(Boolean))];
+          const names = ids.length ? await sb(`clients?id=in.(${ids.map(encodeURIComponent).join(',')})&select=id,name,phone,email`) : [];
+          const one = rows.length === 1;
+          res.status(200).json({ calls: rows.map((r) => ({ ...r, transcript: r.transcript ? (one ? String(r.transcript).slice(0, 8000) : String(r.transcript).slice(0, 600) + (r.transcript.length > 600 ? '…' : '')) : null,
+            client: names.find((c) => c.id === r.client_id) || null })) }); return;
+        }
         if (body.what === 'family_note') {
           const rows = await sb('family_note?id=eq.1&select=content,updated_at');
           res.status(200).json({ content: rows[0]?.content || '', updated_at: rows[0]?.updated_at || null }); return;
