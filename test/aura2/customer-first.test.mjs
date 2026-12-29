@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.3.1 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
-  assert.equal(PROMPT_VERSION, '3.3.1'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.3.2 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
+  assert.equal(PROMPT_VERSION, '3.3.2'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Thanks for calling Shine the Mentalist! Shine's not available right now. This is Aura, his A.I. assistant. Would you like him to give you a call back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, thanks for calling! /);
@@ -381,6 +381,13 @@ await t(35, '3.3.0 order: date with the details, unsure is not a price request, 
   assert.ok(!PROMPT.includes('then carry on toward the booking (date, start time, full name, link)'), 'old step 5 gone');
   assert.equal(SALES_PROMPT.includes('step (6) of THE ORDER'), false, '2.2.0 untouched');
   for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price', 'Booking: only after check_availability said FREE']) assert.ok(PROMPT.includes(k), 'kept: ' + k);
+});
+
+await t(36, '3.3.2: every callback caller is asked the details question once before the close, unless they declined', async () => {
+  for (const k of ['NEVER SKIP THE DETAILS QUESTION', 'ALWAYS ask the case B question below, once, before you close', 'A plain "yes" to the callback is never a reason to skip it',
+    '"Would you mind sharing a little about your event so Shine has all the information he needs when he calls you back?"'])
+    assert.ok(PROMPT.includes(k), k);
+  assert.ok(!SALES_PROMPT.includes('NEVER SKIP THE DETAILS QUESTION'), '2.2.0 untouched');
 });
 
 const failed = results.filter((r) => r[1] !== 'pass');
