@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.3.2 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
-  assert.equal(PROMPT_VERSION, '3.3.2'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.3.3 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
+  assert.equal(PROMPT_VERSION, '3.3.3'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Thanks for calling Shine the Mentalist! Shine's not available right now. This is Aura, his A.I. assistant. Would you like him to give you a call back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, thanks for calling! /);
@@ -123,8 +123,10 @@ await t(6, 'Declines to share details: no problem, it is a plain callback; a cal
 await t(7, 'Immediate pricing: the question is the choice (case C), details before price (3.1.0), no callback offer first', async () => {
   assert.match(PROMPT, /a caller whose first words are a question or a request \("How much for a birthday party\?"/);
   assert.match(PROMPT, /has chosen C\. Answer it; do not repeat the callback offer or ask whether they would like help/);
-  assert.match(PROMPT, /DETAILS BEFORE PRICE: Shine's price depends on the kind of event/); assert.match(PROMPT, /give the range at once/); assert.ok(!PROMPT.includes('QUOTE FIRST'));
-  const bad = checkCall(turns('How much for a birthday party?', 'Where is it?', 'Austin.', 'Who is it for?', 'My wife.', 'What date?', 'June 5.', 'How many guests?', 'Twenty.', 'Signature is fifteen hundred dollars.'));
+  assert.match(PROMPT, /DETAILS BEFORE PRICE: Shine's price depends on the kind of event/); assert.match(PROMPT, /give NO price, package price or range/); assert.ok(!PROMPT.includes('QUOTE FIRST'));
+  const ok5 = checkCall(turns('How much for a birthday party?', 'Where is it?', 'Austin.', 'Who is it for?', 'My wife.', 'What date?', 'June 5.', 'How many guests?', 'Twenty.', 'Signature is fifteen hundred dollars.'));
+  assert.ok(!ok5.flags.includes('questions_before_price'));
+  const bad = checkCall(turns('How much for a birthday party?', 'Where?', 'Austin.', 'Who for?', 'My wife.', 'Date?', 'June 5.', 'Guests?', 'Twenty.', 'Venue?', 'Home.', 'Time?', '7.', 'Name?', 'Ann.', 'Signature is fifteen hundred dollars.'));
   assert.ok(bad.flags.includes('questions_before_price'));
 });
 await t(8, 'Immediate booking: "I want to book Shine" goes straight into the booking workflow; the server still gates the link', async () => {
@@ -388,6 +390,16 @@ await t(36, '3.3.2: every callback caller is asked the details question once bef
     '"Would you mind sharing a little about your event so Shine has all the information he needs when he calls you back?"'])
     assert.ok(PROMPT.includes(k), k);
   assert.ok(!SALES_PROMPT.includes('NEVER SKIP THE DETAILS QUESTION'), '2.2.0 untouched');
+});
+
+await t(37, '3.3.3: a price question with no details gets no figure: every show is unique, Shine can call, would you share a little', async () => {
+  for (const k of ['give NO price, package price or range', 'Every show Shine does is a little different', '"I can have Shine call you with all the details, or if you\'d like to share a little about your event, I can help you right now."',
+    '"Would you mind sharing a little about your event?"', 'still give no figure', 'request_callback with preference "personal" and topic "pricing"',
+    'Never give it, or any figure, before they have shared details about their event'])
+    assert.ok(PROMPT.includes(k), k);
+  assert.ok(!PROMPT.includes('give the range at once'), 'no instant ballpark');
+  assert.ok(SALES_PROMPT.includes('You do not need their full details before sharing that range.'), '2.2.0 untouched');
+  for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price']) assert.ok(PROMPT.includes(k), 'kept: ' + k);
 });
 
 const failed = results.filter((r) => r[1] !== 'pass');
