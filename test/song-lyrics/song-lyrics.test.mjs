@@ -67,3 +67,16 @@ ok('extra instructions from Shine reach both prompts, cleaned, and lose to topic
   assert.equal(cleanNotes('x'.repeat(5000)).length, 2000);
 });
 console.log(`${n}/12 passed`);
+
+// Aura's Song tile (2026-12-28): a 2-minute song is shorter and has no pre-choruses; the personal prompt uses his words only.
+{
+  const { lengthRule, structure, personalPrompt } = await import('../../lib/song-lyrics.js');
+  const assert = (await import('node:assert/strict')).default;
+  assert.match(lengthRule({ length: '2:00' }), /150 to 190 words/);
+  assert.match(lengthRule({ length: '2:45' }), /230 to 300 words/);
+  assert.ok(!structure({ length: '2:00' }).includes('Pre-Chorus'));
+  assert.ok(structure({ length: '2:45' }).includes('Pre-Chorus'));
+  const p = personalPrompt({ details: 'For Arun and Bindu, 25 years married — they met in Kochi', preset: { name: 'Pop', style: 'pop', length: '2:00' } });
+  assert.ok(p.includes('Arun and Bindu') && !p.includes('—') && !p.includes('questionnaire'));
+  console.log('song tile prompts ok');
+}

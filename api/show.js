@@ -16,7 +16,7 @@
 import crypto from 'node:crypto';
 import { tokenValid } from '../lib/dashboard-token.js';
 import { claudeText } from '../lib/claude-text.js';
-import { buildPrompt, parseReply, chatGPTPrompt, parsePastedLyrics, cleanNotes } from '../lib/song-lyrics.js';
+import { buildPrompt, parseReply, chatGPTPrompt, parsePastedLyrics, cleanNotes, personalPrompt } from '../lib/song-lyrics.js';
 import { notify } from '../lib/apns.js';
 import {
   DEFAULT_PRESETS, cleanPresets, jobVoice, uploadPath, isStoreUrl, isUuid, applyWorkerUpdate,
@@ -221,7 +221,7 @@ export default async function handler(req, res) {
 
   const isApp = tokenValid(body.token);
   const isWorker = !isApp && workerValid(req);
-  const WORKER_ACTIONS = new Set(['song-jobs-pending', 'song-job-update', 'upload-token']);
+  const WORKER_ACTIONS = new Set(['song-jobs-pending', 'song-job-update', 'upload-token', 'song-presets', 'song-lyrics']);
   if (!isApp && !(isWorker && WORKER_ACTIONS.has(action))) { res.status(401).json({ error: 'Unauthorized' }); return; }
 
   try {
@@ -297,6 +297,25 @@ export default async function handler(req, res) {
       if (!list || !list.length) { res.status(400).json({ error: 'presets: a list with at least one { name, style }' }); return; }
       await writeDoc(docPaths.presets, { presets: list, length_v2: true, updated_at: new Date().toISOString() });
       res.status(200).json({ presets: list });
+      return;
+    }
+
+    // Lyrics for Aura's Song tile (the mini, 2026-12-28): Shine's own description, no booking, no job here. The mini
+    // keeps the song itself. Same writers and checks as song-job-create; length defaults to 2:00.
+    if (action === 'song-lyrics') {
+      const details = cleanNotes(body.details);
+      if (details.length < 15) { res.status(400).json({ error: 'Say a bit more about the song: who it is for and what to put in it.' }); return; }
+      const all = await presets();
+      const base = body.preset && typeof body.preset === 'object' ? cleanPresets([body.preset])?.[0] : all.find((p) => p.id === body.presetId) || all[0];
+      if (!base) { res.status(400).json({ error: 'Pick a style' }); return; }
+      const length = /^\d:\d\d$/.test(String(body.length || '')) ? body.length : '2:00';
+      const preset = { ...base, length };
+      const voice = jobVoice(preset);
+      const writer = WRITERS.includes(body.writer) ? body.writer : 'claude';
+      const prompt = personalPrompt({ details, preset: { ...preset, style: voice.style, duet: voice.duet } });
+      let song;
+      try { song = writer === 'chatgpt' ? await writeWithChatGPT(prompt) : await writeWithClaude(prompt); } catch (e) { res.status(502).json({ error: e.message }); return; }
+      res.status(200).json({ title: song.title, lyrics: song.lyrics, style: voice.style, vocal: voice.vocal, duet: voice.duet, length, preset: preset.name, writer, writer_model: song.model || null });
       return;
     }
 
