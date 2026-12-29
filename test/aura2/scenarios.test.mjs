@@ -40,7 +40,7 @@ await scenario(1, 'Enthusiastic bachelorette: Signature recommended on emotional
 });
 await scenario(2, 'Birthday caller asks price first: indicative range allowed, "prices are earned" gone', async () => {
   assert.match(PROMPT, /one thousand to twenty-five hundred dollars/); assert.doesNotMatch(PROMPT, /PRICES ARE EARNED/i);
-  assert.match(PROMPT, /You do not need their full details before sharing that range/);
+  assert.match(PROMPT, /if they press for a figure before you have the details, you may say/);
   assert.equal(policy.PRIVATE_RANGE.min, 1000); assert.equal(policy.PRIVATE_RANGE.max, 2500);
 });
 await scenario(3, 'Casual researcher: no urgency, offer info by text only with permission', async () => {

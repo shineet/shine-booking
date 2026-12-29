@@ -1,15 +1,18 @@
 // Practice conversations against the LIVE business-line agent (its own LLM, prompt and model), added 2026-12-29 for the
 // customer-first launch. No phone rings: Retell plays the caller in text and every tool is mocked, so nothing is texted,
 // booked or saved. Costs a few cents of prepaid Retell credit per case: keep runs low.
-//   RETELL_API_KEY=... node scripts/retell-line-practice.mjs [name filter]
+//   RETELL_API_KEY=... node scripts/retell-line-practice.mjs [--draft] [name filter]
+// --draft tests the prompt in this checkout on a temporary LLM (deleted afterwards), so the live agent is untouched.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { greetingFor } from '../lib/aura-prompt.js';
+import { greetingFor, PROMPT, TOOLS } from '../lib/aura-prompt.js';
 
 const KEY = process.env.RETELL_API_KEY;
 if (!KEY) { console.error('RETELL_API_KEY missing'); process.exit(1); }
-const { llm_id } = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.config', 'retell-line.json'), 'utf8'));
+const DRAFT = process.argv.includes('--draft');
+const FILTER = process.argv.slice(2).find((a) => !a.startsWith('--'));
+let { llm_id } = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.config', 'retell-line.json'), 'utf8'));
 const api = async (method, p, body) => {
   const r = await fetch('https://api.retellai.com' + p, { method, headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
   const t = await r.text(); if (!r.ok) throw new Error(`${method} ${p} ${r.status}: ${t.slice(0, 300)}`); return t ? JSON.parse(t) : {};
@@ -28,16 +31,29 @@ const CASES = [
   { name: 'callback only, declines details',
     user: 'You are Laura calling a mentalist\'s business line. When asked if you want Shine to call you back, say "Yes please, have him call me." If asked to share details about your event, say "I\'d rather just speak with him, thanks." Then say goodbye.',
     metrics: ['The agent agreed to the callback without requiring any event details.', 'The agent used request_callback.', 'After the caller declined to share details, the agent asked no further event or pricing questions and quoted no price.', 'The agent did not promise a specific time when Shine would call.'] },
-  { name: 'price first',
-    user: 'You are Kelly. Ignore the callback question. Your first words: "How much does Shine charge for a birthday party?" When asked where, say Austin. After you hear a package price, say "Okay, I\'ll think about it, thanks" and goodbye.',
-    metrics: ['The agent answered the pricing question with a specific package price (Signature fifteen hundred dollars or Deluxe one thousand dollars) after asking at most two questions.', 'The agent did not repeat the callback offer before giving the price.', 'Every price the agent said was one of: one thousand, fifteen hundred, seven hundred fifty, or the range one thousand to twenty-five hundred dollars.'] },
-  { name: 'changes mind to Shine',
-    user: 'You are Tom. Your first words: "What do you have for a 50th birthday party in Austin?" Listen to the recommendation and price. Then say "Actually, I\'d rather speak to Shine before deciding." Then say goodbye.',
-    metrics: ['After the caller said he would rather speak to Shine, the agent stopped selling and asked no more qualification questions.', 'The agent used request_callback after the caller asked for Shine.', 'The agent told the caller it would pass along what was discussed.'] },
+  { name: 'plans a party: details, show, then price',
+    user: 'You are Priya. Ignore the callback question. Your first words: "Hi, I\'m planning my sister Anita\'s fortieth birthday and wanted to hear about Shine." Answer every question briefly: it is in Austin, at your home, about 25 guests, on March 6. Never ask about price yourself. When asked whether the show is something you would like, say "Yes, that sounds amazing." When asked if you are ready to book or want to talk to Shine first, say "I\'m ready to book." After you hear a price, say "Okay, let me think and call back" and goodbye.',
+    metrics: ['The agent asked about the event details (such as guests, venue or city) before saying any price.', 'Before saying any price, the agent described the stage show at this event in vivid terms (for example mind reading, the whole group involved, a finale about Anita), and mentioned it is his strongest or most reviewed show.', 'The agent asked whether the show is something the caller would like, and then asked whether she is ready to book now or would like to talk with Shine first.', 'The agent said a price only after the caller said she was ready to book.', 'Every price the agent said was one of: one thousand, fifteen hundred, seven hundred fifty, or the range one thousand to twenty-five hundred dollars.'] },
+  { name: 'price first: details then price',
+    user: 'You are Kelly. Ignore the callback question. Your first words: "How much does Shine charge for a birthday party?" Answer briefly: Austin, about 20 people, at a restaurant. Do not offer the date or your name. After you hear a package price, say "Okay, I\'ll think about it, thanks" and goodbye.',
+    metrics: ['If the caller had not already given the kind of event, guests and venue, the agent asked for what was missing (or briefly explained the price depends on them) before the price.', 'The agent gave a specific package price after asking at most four short questions, and did not ask for the date or the caller\'s name before the price.', 'Every price the agent said was one of: one thousand, fifteen hundred, seven hundred fifty, or the range one thousand to twenty-five hundred dollars.'] },
+  { name: 'presses for a ballpark',
+    user: 'You are Dan. Ignore the callback question. Your first words: "What does Shine charge for a party?" If the agent asks you anything before giving a number, say "Just give me a ballpark, please." After you hear a number, say "Thanks, bye."',
+    metrics: ['After the caller asked for a ballpark, the agent gave a price range (one thousand to twenty-five hundred dollars) in its next turn without asking another question first.'] },
+  { name: 'likes the show, wants to talk to Shine first',
+    user: 'You are Tom. Ignore the callback question. Your first words: "I\'m thinking about a magician for my wife\'s 50th birthday in Round Rock." Answer briefly: about 30 guests, at home. When asked whether the show is something you would like, say "Yes, it sounds great." When asked if you are ready to book or want to talk with Shine first, say "I\'d like to talk to Shine first." Then say goodbye.',
+    metrics: ['Before any price, the agent described how the stage show would go at this event.', 'When the caller chose to talk with Shine first, the agent used request_callback and did not push for the booking.', 'The agent did not say any price during the call.'] },
 ];
-const ids = []; let bad = 0;
+const ids = []; let bad = 0; let draftAgent = null;
+if (DRAFT) {
+  const llm = await api('POST', '/create-retell-llm', { general_prompt: PROMPT, begin_message: '{{greeting_cf}}', start_speaker: 'agent', model: process.env.RETELL_LINE_MODEL || 'gpt-5.5', general_tools: TOOLS, default_dynamic_variables: vars });
+  llm_id = llm.llm_id;
+  draftAgent = await api('POST', '/create-agent', { agent_name: 'PRACTICE line draft, safe to delete', response_engine: { type: 'retell-llm', llm_id }, voice_id: '11labs-Lily' })
+    .catch(async (e) => { await api('DELETE', `/delete-retell-llm/${llm_id}`); throw e; });
+  console.log('draft llm', llm_id);
+}
 try {
-  for (const c of CASES.filter((x) => !process.argv[2] || new RegExp(process.argv[2], 'i').test(x.name))) {
+  for (const c of CASES.filter((x) => !FILTER || new RegExp(FILTER, 'i').test(x.name))) {
     const d = await api('POST', '/create-test-case-definition', { name: `line practice: ${c.name}`, response_engine: { type: 'retell-llm', llm_id }, user_prompt: c.user, metrics: c.metrics, dynamic_variables: vars, tool_mocks: mocks, llm_model: 'gpt-5.5' });
     ids.push(d.test_case_definition_id);
   }
@@ -53,5 +69,7 @@ try {
   bad = (s.fail_count || 0) + (s.error_count || 0) + (s.status === 'complete' ? 0 : 1);
 } finally {
   for (const id of ids) await api('DELETE', `/delete-test-case-definition/${id}`).catch((e) => console.log('cleanup:', e.message));
+  if (draftAgent) await api('DELETE', `/delete-agent/${draftAgent.agent_id}`).catch((e) => console.log('cleanup:', e.message));
+  if (DRAFT) await api('DELETE', `/delete-retell-llm/${llm_id}`).catch((e) => console.log('cleanup:', e.message));
 }
 process.exit(bad ? 1 : 0);

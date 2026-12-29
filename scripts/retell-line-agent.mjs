@@ -54,12 +54,12 @@ const agentBody = (llm_id) => ({
   agent_name: 'Aura: business line',
   version_description: `Aura ${STYLE_VERSION} (${STYLE})`,
   response_engine: { type: 'retell-llm', llm_id },
-  voice_id: VOICE, voice_model: 'eleven_flash_v2_5', voice_temperature: 1,   // same as the Desk Aura agents (shine-desk/calls.mjs); v3 sounded slow and artificial
+  voice_id: VOICE, voice_model: 'eleven_turbo_v2_5', voice_temperature: 1.35,   // 2026-12-29 Shine: "flat tone": turbo is more expressive than flash and a higher temperature varies the delivery (v3 sounded slow and artificial)
   // Backchannel: small "mm-hmm", "yeah" while they talk, like a person listening (Shine 2026-12-24: more personable).
   // 2026-12-24: backchannel off again (her "mm-hmm"s landed awkwardly mid-sentence); slightly slower to jump in.
   // Words the speech recognizer should expect (2026-12-29 test call: "Thankappan" was heard as "Pankapan", "Shine" as "No shine").
   boosted_keywords: ['Thankappan', 'Shine', 'Shine Thankappan', 'mentalist', 'Signature', 'Deluxe', 'Premium', 'bachelorette'],
-  language: 'en-US', responsiveness: 0.9, interruption_sensitivity: 0.8, enable_backchannel: false,
+  language: 'en-US', responsiveness: 0.9, interruption_sensitivity: 0.8, enable_backchannel: true, backchannel_frequency: 0.5, backchannel_words: ['mm-hmm', 'yeah', 'oh nice', 'right'],
   end_call_after_silence_ms: 30000, max_call_duration_ms: 900000,
   webhook_url: WEBHOOK,
   post_call_analysis_data: ANALYSIS,

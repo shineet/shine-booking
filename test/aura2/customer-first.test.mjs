@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.0.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
-  assert.equal(PROMPT_VERSION, '3.0.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.1.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I. and recording', async () => {
+  assert.equal(PROMPT_VERSION, '3.1.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Hi! Thanks for calling Shine the Mentalist. I'm Aura, Shine's A.I. personal assistant, and this call is recorded so Shine has your details. Shine is unable to take your call right now. Would you like me to have him call you back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, welcome back! Thanks for calling/);
@@ -40,7 +40,7 @@ await t(0, 'Versions, styles and greeting: 3.0.0 is the default, 2.2.0 kept word
   // the sales prompt still has its own rules, untouched
   assert.match(SALES_PROMPT, /^You are Aura, Shine's A\.I\. booking assistant\./); assert.match(SALES_PROMPT, /4\. THE CUSTOMER'S EXPERIENCE/);
   // the customer-first prompt keeps every price, booking and travel rule from 2.2.0
-  for (const rule of ['QUOTE FIRST', 'Budget steps (Austin area)', 'Never send a booking link out of town', 'Never quote or hint at a corporate price', 'Shine decides what goes into each Premium show',
+  for (const rule of ['DETAILS BEFORE PRICE', 'Budget steps (Austin area)', 'Never send a booking link out of town', 'Never quote or hint at a corporate price', 'Shine decides what goes into each Premium show',
     'Price check: after you quote a specific package price', 'Never ask for or accept card numbers', 'fifteen hundred dollars', 'one thousand dollars', 'seven hundred fifty dollars', 'two thousand to twenty-five hundred dollars']) assert.ok(PROMPT.includes(rule), rule);
   assert.match(PROMPT, /You are Aura, Shine's A\.I\. personal assistant/); assert.match(PROMPT, /Never describe yourself as a sales agent/);
 });
@@ -118,10 +118,10 @@ await t(6, 'Declines to share details: no problem, it is a plain callback; a cal
 });
 
 // ---------------------------------------------------------------- 7-12 adapting to the caller's goal
-await t(7, 'Immediate pricing: the question is the choice (case C), quote first still applies, no callback offer first', async () => {
+await t(7, 'Immediate pricing: the question is the choice (case C), details before price (3.1.0), no callback offer first', async () => {
   assert.match(PROMPT, /a caller whose first words are a question or a request \("How much for a birthday party\?"/);
   assert.match(PROMPT, /has chosen C\. Answer it; do not repeat the callback offer or ask whether they would like help/);
-  assert.match(PROMPT, /QUOTE FIRST: when a caller asks for a price/);
+  assert.match(PROMPT, /DETAILS BEFORE PRICE: Shine's price depends on the kind of event/); assert.match(PROMPT, /give the range at once/); assert.ok(!PROMPT.includes('QUOTE FIRST'));
   const bad = checkCall(turns('How much for a birthday party?', 'Where is it?', 'Austin.', 'Who is it for?', 'My wife.', 'What date?', 'June 5.', 'How many guests?', 'Twenty.', 'Signature is fifteen hundred dollars.'));
   assert.ok(bad.flags.includes('questions_before_price'));
 });
@@ -135,8 +135,8 @@ await t(8, 'Immediate booking: "I want to book Shine" goes straight into the boo
   assert.match(ok.result, /^SENT/); assert.equal(DB.quotes.at(-1).price, 1500);
 });
 await t(9, 'Accepts the offer of help now: offered once, in the spec wording, then the normal sales flow', async () => {
-  assert.ok(PROMPT.includes(`"Based on what you've told me, I can walk you through Shine's packages and help with the booking right now, if you'd prefer not to wait for his callback. Would that be helpful?"`));
-  assert.ok(PROMPT.includes(`"I can have Shine call you back, or I can help you with the packages and booking right now. Whichever works best for you."`));
+  assert.ok(PROMPT.includes(`"Based on what you've told me, I can tell you about Shine's show and help with the booking right now, if you'd prefer not to wait for his callback. Would that be helpful?"`));
+  assert.ok(PROMPT.includes(`"I can have Shine call you back, or I can tell you about the show and help with the booking right now. Whichever works best for you."`));
   assert.match(PROMPT, /Yes: carry on as case C/);
   const p = voiceMod.interactionPref({ pick: (k) => ({ interaction_preference: 'ai_information', assist_response: 'accepted' }[k] || ''), yes: (k) => k === 'assist_offered' });
   assert.equal(p.interaction_pref, 'ai_information'); assert.equal(p.assist_offered, true); assert.equal(p.assist_accepted, true);
@@ -330,6 +330,20 @@ await t(32, 'Simulated calls 39 and 41: callback plus a price question is help n
   assert.ok(!away.flags.includes('callback_missing'));
 });
 
+await t(33, '3.1.0 order: details, the stage show from the reviews, "something you would like?", "book now or talk to Shine first?", price last', async () => {
+  for (const k of ['THE ORDER', 'PAINT THE SHOW', "Shine's strongest and most-reviewed experience is his stage show", 'Is this something you\'d like for [their event]?',
+    'Are you ready to book Shine now, or would you like to talk with him first?', 'Only after they answer (4) that they are ready to book', 'Liking the show ("sounds great", "yes") is NOT a request for the price', 'over two hundred Google reviews', 'never promise how anyone will feel'])
+    assert.ok(PROMPT.includes(k), k);
+  for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price']) assert.ok(PROMPT.includes(k), 'price rule kept: ' + k);
+  const early = checkCall(turns('We are planning a birthday party for my sister.', "Oh lovely! Shine's Signature Experience is fifteen hundred dollars. What date?", 'March 6.'));
+  assert.ok(early.flags.includes('price_before_show'));
+  const right = checkCall(turns('Tell me about Shine for a birthday party.', "Shine's strongest and most-reviewed experience is his stage show, full of mind reading.", 'Sounds great, I am ready to book.', "The Signature Experience is fifteen hundred dollars for the full hour.", 'Okay.'));
+  assert.ok(!right.flags.includes('price_before_show'));
+  const asked = checkCall(turns('How much does Shine charge?', "For a birthday in Austin, Shine's Signature Experience is fifteen hundred dollars.", 'Okay thanks.'));
+  assert.ok(!asked.flags.includes('price_before_show'));
+});
+
 const failed = results.filter((r) => r[1] !== 'pass');
+
 console.log(`${results.length - failed.length}/${results.length} customer-first checks passed`);
 process.exit(failed.length ? 1 : 0);
