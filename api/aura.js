@@ -324,6 +324,9 @@ export default async function handler(req, res) {
           if (!cid) { res.status(400).json({ error: 'client_id is required' }); return; }
           let asg = (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
           const S = await import('../lib/outbound-server.js');
+          // Shine wrote again to a lead whose conversation had ended (declined, cancelled, expired): a fresh conversation, so
+          // Aura answers their reply (2026-12-30, Brian). Opted-out and confirmed leads stay closed.
+          if (asg && ['declined', 'cancelled', 'expired'].includes((await S.getAssignment(asg.id)).status)) asg = null;
           if (!asg) {
             // No Aura conversation yet (the first message went out as Shine's own reply): set one up from the lead, the same
             // way a new lead gets one, WITHOUT sending a first message; it is marked as already contacted below.
