@@ -1,0 +1,128 @@
+{
+ "agent_id": "agent_1a36342526b02e9dbd0415d1ea",
+ "channel": "voice",
+ "last_modification_timestamp": 1798574172456,
+ "agent_name": "Aura: outbound (assigned leads only)",
+ "version_description": "Outbound Aura 1.1.0",
+ "response_engine": {
+  "llm_id": "llm_27c977846f3cb9022943dadc81b2",
+  "type": "retell-llm",
+  "version": 0
+ },
+ "webhook_url": "https://shine-booking.vercel.app/api/voice?step=ob-done",
+ "language": "en-US",
+ "data_storage_setting": "everything",
+ "data_storage_retention_days": 1,
+ "contact_memory_config": {
+  "enable_read": true,
+  "enable_update": false
+ },
+ "opt_in_signed_url": false,
+ "end_call_after_silence_ms": 20000,
+ "version": 0,
+ "assigned_tags": [],
+ "is_published": false,
+ "post_call_analysis_model": "tell-1",
+ "pii_config": {
+  "categories": [],
+  "mode": "post_call"
+ },
+ "post_call_analysis_data": [
+  {
+   "choices": [
+    "agreed",
+    "decision_pending",
+    "callback",
+    "wants_shine",
+    "declined",
+    "opted_out",
+    "not_now",
+    "voicemail",
+    "wrong_number",
+    "no_conversation"
+   ],
+   "description": "How the call ended.",
+   "name": "outcome",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "accepted",
+    "positive",
+    "hesitant",
+    "rejected",
+    "pending",
+    "unknown"
+   ],
+   "description": "Their final reaction to the price on the table.",
+   "name": "price_reaction",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "Their words about the price, short quote.",
+   "name": "price_evidence",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "A budget figure they said, dollars. Empty if none.",
+   "name": "budget",
+   "required": false,
+   "type": "number"
+  },
+  {
+   "description": "If they declined: the reason they gave, in their words. Empty if none given.",
+   "name": "lost_reason",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Event date YYYY-MM-DD if confirmed or changed on the call.",
+   "name": "event_date",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Start time like 19:00 if given.",
+   "name": "event_time",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Guest count if given.",
+   "name": "guests",
+   "required": false,
+   "type": "number"
+  },
+  {
+   "description": "What they want the night to feel like, personal details about the celebration, in a sentence.",
+   "name": "preferences",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "They said they were uncomfortable talking to an A.I.",
+   "name": "ai_discomfort",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "description": "Two sentences for Shine.",
+   "name": "summary",
+   "required": false,
+   "type": "string"
+  }
+ ],
+ "voice_id": "11labs-Lily",
+ "voice_model": "eleven_flash_v2_5",
+ "voice_temperature": 1,
+ "enable_colloquial_model": false,
+ "enable_backchannel": false,
+ "max_call_duration_ms": 900000,
+ "interruption_sensitivity": 0.8,
+ "responsiveness": 0.9,
+ "allow_user_dtmf": true,
+ "user_dtmf_options": {}
+}

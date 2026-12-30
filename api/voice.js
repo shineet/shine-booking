@@ -812,7 +812,7 @@ async function retellDone(body) {
     recommended_package: pick('recommended_package') || undefined, outcome, objections: pick('objections') ? pick('objections').split(/\s*;\s*/).slice(0, 8) : undefined,
     lost_reason: pick('lost_reason') || undefined, lost_reason_source: pick('lost_reason') ? (pick('lost_reason_source') || 'inferred') : undefined, last_contact_at: new Date().toISOString() });
   const toolLog = (c.transcript_with_tool_calls || []).filter((t) => t.role === 'tool_call_result').map((t) => ({ name: (tools.find((x) => x.role === 'tool_call_invocation' && x.tool_call_id === t.tool_call_id) || {}).name || '', ok: !/^(Not sent|Not taken|Not available|Unknown)/.test(String(t.content || '')) && !/UNKNOWN/.test(String(t.content || '')), result: String(t.content || '').slice(0, 120) }));
-  const det = checkCall(turns.map((t) => ({ role: t.role, content: String(t.content) })), toolLog, { disconnection: c.disconnection_reason, now: c.start_timestamp ? new Date(c.start_timestamp) : new Date() });
+  const det = checkCall(turns.map((t) => ({ role: t.role, content: String(t.content) })), toolLog, { disconnection: c.disconnection_reason, now: c.start_timestamp ? new Date(c.start_timestamp) : new Date(), latency: c.latency ? { e2e_p50: c.latency.e2e?.p50, llm_p50: c.latency.llm?.p50, tts_p50: c.latency.tts?.p50 } : undefined });
   const corporate = pick('client_kind') === 'corporate';
   // An out-of-town private inquiry stays visible as a sales opportunity (lead class travel) even with no name or request;
   // no task and no alert unless they asked for one.
@@ -862,7 +862,7 @@ async function retellDone(body) {
   const review = await reviewCall(turns.map((t) => `${t.role === 'agent' ? 'Aura' : 'Caller'}: ${t.content}`).join('\n'), det).catch(() => null);
   if (review) {
     const needs = review.needs_review || det.flags.some((x) => REVIEW_FLAGS.test(x));
-    await sbq(`aura_calls?call_id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ quality: review, quality_score: review.overall, needs_review: needs }) }).catch(() => {});
+    await sbq(`aura_calls?call_id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ quality: { ...review, naturalness: det.facts.naturalness }, quality_score: review.overall, needs_review: needs }) }).catch(() => {});
     if (needs && mode !== 'dnd') pushShine('Aura call needs a look', `Score ${review.overall}. ${[...det.flags, ...(review.review_reasons || [])].slice(0, 3).join('; ')}`.slice(0, 180), client?.id || null);
   }
   return 'saved';

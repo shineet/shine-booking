@@ -30,6 +30,15 @@ const VOICES = { juniper: 'custom_voice_864ee449abcafc105067c12261', lily: '11la
 const VOICE = VOICES[process.env.RETELL_LINE_VOICE] || process.env.RETELL_LINE_VOICE || VOICES.juniper;
 const MODEL = process.env.RETELL_LINE_MODEL || 'gpt-5.5';
 const WEBHOOK = 'https://shine-booking.vercel.app/api/voice?step=retell';
+// 3.4.0 timing candidate (2026-12-29, natural-conversation brief). NOT the default: only with RETELL_LINE_TIMING=candidate,
+// and only after Shine approves it from controlled calls. Each field is a documented Retell agent setting.
+//   reminder_trigger_ms 15000: a caller who says "give me a second" gets 15 s of quiet before any nudge (Retell default 10 s).
+//   enable_dynamic_responsiveness: Retell waits longer for slow, thinking speakers and answers quick ones sooner.
+//   denoising_mode noise-and-background-speech-cancellation: party noise and other voices in the room are not taken as the caller.
+// Rollback: run again without RETELL_LINE_TIMING (the values above the spread are the 3.3.4 settings).
+const TIMING = process.env.RETELL_LINE_TIMING === 'candidate'
+  ? { reminder_trigger_ms: 15000, reminder_max_count: 1, enable_dynamic_responsiveness: true, denoising_mode: 'noise-and-background-speech-cancellation' }
+  : {};
 
 async function api(method, p, body) {
   const r = await fetch(API + p, { method, headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -64,6 +73,7 @@ const agentBody = (llm_id) => ({
   boosted_keywords: ['Thankappan', 'Shine', 'Shine Thankappan', 'mentalist', 'Signature', 'Deluxe', 'Premium', 'bachelorette'],
   language: 'en-US', responsiveness: 0.9, interruption_sensitivity: 0.8, enable_backchannel: true, backchannel_frequency: 0.5, backchannel_words: ['mm-hmm', 'yeah', 'oh nice', 'right'],
   end_call_after_silence_ms: 30000, max_call_duration_ms: 900000,
+  ...TIMING,
   webhook_url: WEBHOOK,
   post_call_analysis_data: ANALYSIS,
   // Names and numbers are needed for the lead; Retell keeps the record one day only.

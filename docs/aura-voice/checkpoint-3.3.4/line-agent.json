@@ -1,0 +1,429 @@
+{
+ "agent_id": "agent_ece00574c65ca3f2602ecf3419",
+ "channel": "voice",
+ "last_modification_timestamp": 1798582905926,
+ "agent_name": "Aura: business line",
+ "version_description": "Aura 3.3.4 (customer_first)",
+ "response_engine": {
+  "llm_id": "llm_5cd21a84fc9aeaf2c191cbfd0954",
+  "type": "retell-llm",
+  "version": 0
+ },
+ "webhook_url": "https://shine-booking.vercel.app/api/voice?step=retell",
+ "language": "en-US",
+ "data_storage_setting": "everything",
+ "data_storage_retention_days": 1,
+ "contact_memory_config": {
+  "enable_read": true,
+  "enable_update": false
+ },
+ "opt_in_signed_url": false,
+ "end_call_after_silence_ms": 30000,
+ "version": 0,
+ "assigned_tags": [],
+ "is_published": false,
+ "post_call_analysis_model": "tell-1",
+ "pii_config": {
+  "categories": [],
+  "mode": "post_call"
+ },
+ "post_call_analysis_data": [
+  {
+   "description": "The caller's name, as they gave it. Empty if not given.",
+   "name": "name",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Kind of event in a few words (birthday party, bachelorette party, corporate holiday party, wedding). Empty if not given.",
+   "name": "event_type",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Event date as YYYY-MM-DD when a real date was given (resolve relative dates against the call date). Empty otherwise.",
+   "name": "event_date",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Preferred start time, e.g. 19:00. Empty if not given.",
+   "name": "event_time",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "City of the event. Empty if not given.",
+   "name": "city",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Venue, if named. Empty otherwise.",
+   "name": "venue",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Rough guest count as digits. Empty if not given.",
+   "name": "guests",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Best call-back number in digits if different from the calling number. Empty otherwise.",
+   "name": "callback",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Email address if given. Empty otherwise.",
+   "name": "email",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Company involved (corporate client, or who a planner is calling for). Empty otherwise.",
+   "name": "company",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Type of venue. Empty if not given.",
+   "name": "venue_type",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Format and timing (cocktail hour, dinner, conference session). Empty if not given.",
+   "name": "event_format",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "What they want Shine to do, in their words. Empty if it never came up.",
+   "name": "performance_wanted",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Who the party is for (name, relation) and what the caller shared about them. Empty if none.",
+   "name": "guest_of_honor",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "Package and price discussed (e.g. \"Signature $1500, link sent\"). Empty if no price came up.",
+   "name": "quote",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "choices": [
+    "signature",
+    "deluxe",
+    "deluxe30",
+    "premium",
+    "none"
+   ],
+   "description": "The package Aura recommended, if any.",
+   "name": "recommended_package",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "high",
+    "medium",
+    "low"
+   ],
+   "description": "How keen they sounded about booking: high, medium, low.",
+   "name": "interest",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "How they found Shine, if said.",
+   "name": "heard_from",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "choices": [
+    "corporate",
+    "private",
+    "unclear"
+   ],
+   "description": "Corporate (a company pays or is involved), private, or unclear.",
+   "name": "client_kind",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "free",
+    "hold",
+    "away",
+    "unknown",
+    "unchecked"
+   ],
+   "description": "The last check_availability result: free, hold, away, unknown, or unchecked.",
+   "name": "date_status",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "link_sent",
+    "premium",
+    "corporate",
+    "callback",
+    "quote_requested",
+    "pricing_only",
+    "undecided",
+    "declined",
+    "unavailable",
+    "message",
+    "info"
+   ],
+   "description": "How the call ended: link_sent, premium, corporate, callback (they asked Shine to call them), quote_requested (they agreed to Shine sending an exact quote, e.g. out of town), pricing_only (they only wanted prices and did not want a follow-up), undecided (wants time or info), declined (said no), unavailable (date not possible, no alternative), message (not a booking), info (other). Never callback or quote_requested unless they actually agreed.",
+   "name": "outcome",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "If they agreed to be contacted: how (text, call or email). Empty otherwise.",
+   "name": "contact_method",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "A budget the caller volunteered, as digits (e.g. 1200). Empty if they did not say one. Never guess.",
+   "name": "budget_stated",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "choices": [
+    "accepted",
+    "positive",
+    "hesitant",
+    "rejected",
+    "pending",
+    "unknown"
+   ],
+   "description": "How they reacted to the LAST specific package price they heard: accepted (\"yes, that works\", \"within my budget\"), positive (\"sounds reasonable\", \"could work\", \"about what I expected\"), hesitant (\"more than I expected\", \"not sure\", \"anything cheaper?\"), rejected (\"too expensive\", \"can't afford that\"), pending (\"need to check with friends\", \"let me think\"), unknown (\"just wanted a quote\", changed the subject, no reaction, or no specific price given). Never guess: use unknown when unsure.",
+   "name": "price_reaction",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "signature",
+    "deluxe",
+    "deluxe30",
+    "premium",
+    "none"
+   ],
+   "description": "The package whose price that reaction was to.",
+   "name": "price_reaction_package",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "The caller's own words about the price, copied exactly and short (under 15 words). Empty if they said nothing about it.",
+   "name": "price_evidence",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "choices": [
+    "explicit",
+    "inferred"
+   ],
+   "description": "explicit if the caller clearly said how the price sits with them, inferred if it is your reading of their tone or words.",
+   "name": "price_reaction_basis",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "accepted",
+    "positive",
+    "hesitant",
+    "rejected",
+    "pending",
+    "unknown"
+   ],
+   "description": "If Aura gave the price range (one thousand to twenty-five hundred): how they reacted to the RANGE, same words as price_reaction; unknown if no range was given.",
+   "name": "range_reaction",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "True if they asked for a personal conversation with Shine to plan or finalize an engagement.",
+   "name": "consultation_requested",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "choices": [
+    "ready",
+    "considering",
+    "researching",
+    "declined"
+   ],
+   "description": "ready (wants to book now or asked for the link), considering (interested, deciding), researching (gathering prices or ideas), declined.",
+   "name": "booking_readiness",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "seen_shine",
+    "past_client",
+    "referred",
+    "none",
+    "unknown"
+   ],
+   "description": "seen_shine (has seen Shine perform), past_client, referred (someone recommended him), none, or unknown.",
+   "name": "prior_experience",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "choices": [
+    "fixed",
+    "flexible",
+    "unknown"
+   ],
+   "description": "Whether the date is fixed, flexible, or unknown.",
+   "name": "date_flexibility",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "True if they said they do not want to be contacted again.",
+   "name": "declined_contact",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "description": "Objections raised, separated by semicolons (price; timing; unsure what it is; comparing). Empty if none.",
+   "name": "objections",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "If they declined or chose not to go ahead: the reason in a few words. Empty otherwise.",
+   "name": "lost_reason",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "choices": [
+    "observed",
+    "inferred"
+   ],
+   "description": "observed if the caller said the reason, inferred if it is a guess.",
+   "name": "lost_reason_source",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "One or two sentences: what they want and any message for Shine.",
+   "name": "notes",
+   "required": false,
+   "type": "string"
+  },
+  {
+   "description": "True only when it is clear: a robocall, recording, automated message, sales pitch or solicitation aimed at Shine, or abuse. Never for an accent, a bad line, hesitation, an odd greeting, a pricing-only caller or someone who would not give details.",
+   "name": "spam",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "choices": [
+    "personal_callback",
+    "details_for_callback",
+    "ai_information",
+    "ai_booking",
+    "undecided",
+    "unknown"
+   ],
+   "description": "How the caller chose to be helped, by the end of the call: personal_callback (wanted Shine to call, shared little or nothing), details_for_callback (wanted Shine to call and shared event details for him), ai_information (let Aura answer questions or give prices, no booking), ai_booking (went ahead with booking through Aura, e.g. accepted a booking link), undecided, unknown (spam, silence, too short).",
+   "name": "interaction_preference",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "True if Aura offered to walk them through the packages or help with the booking now instead of waiting for Shine.",
+   "name": "assist_offered",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "choices": [
+    "accepted",
+    "declined",
+    "not_offered"
+   ],
+   "description": "Their answer to that offer: accepted, declined, or not_offered.",
+   "name": "assist_response",
+   "required": false,
+   "type": "enum"
+  },
+  {
+   "description": "True if the caller said they would rather speak with Shine himself.",
+   "name": "prefers_human",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "description": "True ONLY if the caller said they do not like or do not want to talk to an A.I. or a machine. Asking for a callback alone is false.",
+   "name": "ai_discomfort",
+   "required": false,
+   "type": "boolean"
+  },
+  {
+   "choices": [
+    "text",
+    "email",
+    "call",
+    "none",
+    "unknown"
+   ],
+   "description": "Follow-up the caller agreed to, apart from the callback itself: text, email, call, none (they declined further contact), or unknown (it never came up).",
+   "name": "followup_permission",
+   "required": false,
+   "type": "enum"
+  }
+ ],
+ "voice_id": "11labs-Lily",
+ "voice_model": "eleven_v4_turbo",
+ "voice_temperature": 1.35,
+ "enable_colloquial_model": false,
+ "enable_backchannel": true,
+ "backchannel_frequency": 0.5,
+ "backchannel_words": [
+  "mm-hmm",
+  "yeah",
+  "oh nice",
+  "right"
+ ],
+ "max_call_duration_ms": 900000,
+ "interruption_sensitivity": 0.8,
+ "boosted_keywords": [
+  "Thankappan",
+  "Shine",
+  "Shine Thankappan",
+  "mentalist",
+  "Signature",
+  "Deluxe",
+  "Premium",
+  "bachelorette"
+ ],
+ "responsiveness": 0.9,
+ "allow_user_dtmf": true,
+ "user_dtmf_options": {}
+}

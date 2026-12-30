@@ -320,7 +320,7 @@ await scenario(32, 'Opt-out: STOP reply ends follow-ups', async () => {
   assert.equal(r.json.sent, 0); assert.equal(DB.clients.find((x) => x.id === c.id).followup_optout, true); world.now = t0;
 });
 await scenario(33, 'Asked if she is A.I.: discloses, greeting says A.I.', async () => {
-  assert.match(PROMPT, /you are Aura, Shine's A\.I\. assistant/); live();
+  assert.match(PROMPT, /you are Aura, Shine's A\.I\. (personal )?assistant/); live();
   await twilio({}, { From: '+15125550500', CallSid: 'CA500', CallStatus: 'ringing' });
   const out = await twilio({ step: 'after' }, { From: '+15125550500', CallSid: 'CA500', DialCallStatus: 'no-answer', DialBridged: 'false' });
   assert.match(out.body, /<Sip>/); assert.match(world.retellCallsSeen.at(-1).retell_llm_dynamic_variables.greeting, /A\.I\. booking assistant/);
