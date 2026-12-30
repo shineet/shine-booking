@@ -319,6 +319,15 @@ export default async function handler(req, res) {
           const r = await T.runTurn(a, 'initial', {}, { responding: true });
           res.status(r.ok ? 200 : 409).json({ ok: !!r.ok, sent: !!r.sent, result: r.result, draft_id: r.draft_id || null }); return;
         }
+        // Close a lead's Aura conversation: no more replies or follow-ups (the lead found someone else, or was never real).
+        if (body.what === 'outbound_close') {
+          const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          const asg = cid && (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
+          if (!asg) { res.status(404).json({ error: 'No Aura conversation for that lead' }); return; }
+          const S = await import('../lib/outbound-server.js');
+          const r = await S.action({ id: asg.id, action: 'cancel', reason: String(body.reason || '').slice(0, 200) }, {});
+          res.status(r?.error ? 409 : 200).json(r?.error ? { error: r.error } : { ok: true, status: (await S.getAssignment(asg.id)).status }); return;
+        }
         if (body.what === 'outbound_resume') {
           const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!cid) { res.status(400).json({ error: 'client_id is required' }); return; }
