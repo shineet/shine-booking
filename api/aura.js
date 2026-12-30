@@ -299,6 +299,21 @@ export default async function handler(req, res) {
           const r = await S.saveAssignment({ id: a.id, assignment: { ...rest, ...fill }, confirm: false }, 'aura (details from the lead)');
           res.status(r.error || r.needsConfirm ? 409 : 200).json(r.error || r.needsConfirm ? { error: r.error || 'That would change what Aura may offer; not changed.' } : { ok: true, filled: Object.keys(fill) }); return;
         }
+        // Send Aura's first message on a lead's conversation that has not started (2026-12-30, Shine: "yes send Brian the
+        // first text"). His request is the approval of this first message, so it goes without a draft; every other check
+        // (consent, texting hours, the text rules) still applies.
+        if (body.what === 'outbound_start') {
+          const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          const asg = cid && (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
+          if (!asg) { res.status(404).json({ error: 'No Aura conversation for that lead' }); return; }
+          const S = await import('../lib/outbound-server.js'), T = await import('../lib/outbound-text.js');
+          let a = await S.getAssignment(asg.id);
+          if (a.status !== 'ready') { res.status(409).json({ error: `That conversation is ${a.status}, not waiting for a first message.` }); return; }
+          await S.setState(a, { responding_to_request: true });
+          a = await S.getAssignment(asg.id);
+          const r = await T.runTurn({ ...a, approval_mode: 'auto' }, 'initial', {}, { responding: true });
+          res.status(r.ok ? 200 : 409).json({ ok: !!r.ok, sent: !!r.sent, result: r.result, draft_id: r.draft_id || null }); return;
+        }
         if (body.what === 'outbound_resume') {
           const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!cid) { res.status(400).json({ error: 'client_id is required' }); return; }
