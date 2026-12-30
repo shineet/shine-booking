@@ -48,11 +48,14 @@ await t('Kinds: bachelorette in Austin is priced; wedding and out of town are Sh
   assert.equal(leadKind({ event_type: 'Birthday party', notes: 'my 40th, my company friends are coming', city: 'Austin' }), 'private_priced', 'a private event type wins over a word in the notes');
 });
 await t('Priced private lead uses only the existing package prices, no discounting; Shine-priced gets no figures', async () => {
-  const p = assignmentForLead({ ...BACH, id: 'c1' }, { barkId: '81234567' }).assignment;
+  // 2026-12-30: marketplace leads (Bark) are outbound and priced by Shine per lead: no figure until he sets one.
+  const bk = assignmentForLead({ ...BACH, id: 'c1' }, { barkId: '81234567' }).assignment;
+  assert.equal(bk.price_mode, 'shine'); assert.equal(bk.opening_price, null); assert.equal(bk.approval_mode, 'auto');
+  assert.match(bk.consent.sms.evidence, /Bark request #81234567/);
+  const p = assignmentForLead({ ...BACH, id: 'c1' }, { origin: 'website' }).assignment;
   assert.equal(p.opening_price, 1500); assert.equal(p.min_price, 1500); assert.equal(p.negotiation, 'fixed');
   assert.deepEqual(p.packages.map((x) => x.price), [1000, 750]);
   assert.equal(p.approval_mode, 'auto'); assert.equal(p.channel, 'sms'); assert.equal(p.booking_authority, 'book');
-  assert.match(p.consent.sms.evidence, /Bark request #81234567/);
   const w = assignmentForLead({ ...BACH, event_type: 'Wedding' }).assignment;
   assert.equal(w.price_mode, 'shine'); assert.equal(w.opening_price, null); assert.equal(w.booking_authority, 'none');
   const c = assignmentForLead({ ...BACH, event_type: 'Corporate event' }).assignment;
