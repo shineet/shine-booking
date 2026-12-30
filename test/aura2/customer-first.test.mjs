@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.3.4 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
-  assert.equal(PROMPT_VERSION, '3.3.4'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.4.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
+  assert.equal(PROMPT_VERSION, '3.4.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Thanks for calling Shine the Mentalist! Shine's not available right now. This is Aura, his A.I. assistant. Would you like him to give you a call back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, thanks for calling! /);
@@ -407,6 +407,32 @@ await t(38, '3.3.4: a booking-process question is not a price request; no intern
     "Never explain when it is offered: present it simply as Shine's shortest show, at his lowest price."])
     assert.ok(PROMPT.includes(k), k);
   assert.ok(!PROMPT.includes('heart of it'), 'no mind-reading-first example');
+});
+
+await t(39, '3.4.0: listening, reading the moment, patience, plain words, tool lines; business rules and disclosure kept', async () => {
+  for (const k of ['LISTEN FIRST (3.4.0)', 'take ALL of them, never ask for any of them again', 'READ THE MOMENT (3.4.0)', '"Of course, take your time." Then say nothing until they speak again',
+    '"I\'m sorry about that. Is there any flexibility with the date?"', '"Of course, I\'ll keep it brief."', 'Then the budget steps in section 5, exactly as written',
+    'AFTER A PRICE, stop.', 'SHORT TURNS, ALWAYS (3.4.0', 'Never put a blank line inside a reply', 'Never say it worked until the result says so', 'you are Aura, Shine\'s A.I. personal assistant', 'Always say A.I. as two letters'])
+    assert.ok(PROMPT.includes(k), k);
+  for (const k of ['Signature Experience, fifteen hundred dollars', 'Deluxe Show, one thousand dollars', 'Budget steps (Austin area)', 'never lower a price', 'NEVER SKIP THE DETAILS QUESTION', 'give NO price, package price or range'])
+    assert.ok(PROMPT.includes(k), 'kept: ' + k);
+  assert.ok(!SALES_PROMPT.includes('LISTEN FIRST'), '2.2.0 untouched');
+  const cb = TOOLS.find((x) => x.name === 'request_callback'), sm = TOOLS.find((x) => x.name === 'send_summary');
+  assert.ok(cb.speak_during_execution && /Never say it is done/.test(cb.execution_message_description), 'callback says a few words, claims nothing');
+  assert.ok(sm.speak_during_execution && /Never say it arrived/.test(sm.execution_message_description), 'summary says a few words, claims nothing');
+  assert.ok(!/[–—]/.test(PROMPT), 'no dashes');
+});
+
+await t(41, '3.4.0 naturalness signals: counted from the transcript, never a business flag', async () => {
+  const { naturalness } = await import('../../lib/call-quality.js');
+  const turns = [{ role: 'agent', content: 'Thanks for calling!' }, { role: 'user', content: "It's my wife's fiftieth. Sorry, say that again?" },
+    { role: 'agent', content: 'Absolutely! What kind of event is it?' }, { role: 'agent', content: 'Absolutely! What kind of event is it?' },
+    { role: 'agent', content: 'Is there anything else?' }, { role: 'agent', content: 'Anything else I can help with?' }, { role: 'user', content: 'Can I just talk to Shine?' }];
+  const n = naturalness(turns);
+  assert.equal(n.repeatedQuestions, 1); assert.equal(n.hollowOpeners, 2); assert.equal(n.sameOpenerInARow, 1); assert.equal(n.anythingElse, 2);
+  assert.equal(n.callerAskedToRepeat, 1); assert.equal(n.callerWantedHuman, true); assert.equal(n.emotionalMoments, 1);
+  const det = checkCall(turns, [], {});
+  assert.ok(det.facts.naturalness && !det.flags.some((f) => /natural|hollow|opener/.test(f)), 'no new business flags');
 });
 
 const failed = results.filter((r) => r[1] !== 'pass');
