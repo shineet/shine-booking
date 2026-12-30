@@ -317,6 +317,13 @@ async function lineMode() {
   return resolveLineMode(Array.isArray(rows) && rows[0] ? rows[0] : {}, new Date());
 }
 
+// May Aura give prices on calls? app_settings.voice_settings.pricing; missing column or row = on.
+async function voicePricing() {
+  const rows = await sb('app_settings?id=eq.1&select=voice_settings').catch(() => null);
+  return !(Array.isArray(rows) && rows[0]?.voice_settings?.pricing === false);
+}
+const PRICING_OFF = 'Not sent: pricing is off on the phone line (Shine\'s setting). Give no price. Say Shine puts the quote together himself and will get back to them today, and use request_callback.';
+
 // Register the call with Aura's line agent; returns the call id, or null (then the Claude assistant answers).
 async function registerRetell(from, known, mode = 'available') {
   if (!RETELL_KEY || !RETELL_AGENT) return null;
@@ -330,11 +337,14 @@ async function registerRetell(from, known, mode = 'available') {
   const ob = await openAssignmentFor(from).catch(() => null);
   const obText = ob ? ' Shine already has a booking conversation open with this caller through his assistant. Do not quote any price, package or discount and do not send a booking link, whatever they say they were offered: take their message, say Shine will get back to them today, and use request_callback.' : '';
   if (ob) pushShine('Outbound lead called the business line', `${known?.name || prettyNumber(from)} called in. Aura takes a message only; no prices.`, known?.id || null);
-  const knownText = (known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '') + obText;
+  // Shine's switch (ShineBooking Settings > Aura gives prices > On the phone line). Missing = on.
+  const pricing = await voicePricing();
+  const noPriceText = !pricing && !ob ? ' PRICING IS OFF ON THE PHONE LINE TODAY (Shine\'s setting). Never say a price, package price, deposit amount, discount or travel cost, and never send a booking link, whatever the caller asks. Help with everything else: what the show is like, the date, the details. If they ask the price, say Shine puts together the quote himself and will get back to them today, then use request_callback.' : '';
+  const knownText = (known ? `This number belongs to someone already on file: ${[known.name, known.event_type, known.event_date && `event ${known.event_date}`, known.venue].filter(Boolean).join(', ')}. Use what is on file and do not ask for it again.` : '') + obText + noPriceText;
   try {
     const c = await retell('POST', '/v2/register-phone-call', {
       agent_id: RETELL_AGENT, from_number: from, to_number: BUSINESS, direction: 'inbound',
-      metadata: { line: 'business', client_id: known?.id || null, mode, policy: POLICY_VERSION },
+      metadata: { line: 'business', client_id: known?.id || null, mode, policy: POLICY_VERSION, pricing },
       retell_llm_dynamic_variables: {
         greeting, greeting_cf: greetingCf, known_client: knownText, caller_number: prettyNumber(from),
         today: now.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }),
@@ -435,6 +445,7 @@ async function researchJob(call, a) {
 // a private payer, inside the service area, the date (and start time) FREE, at most two links per call.
 const linksSent = new Map();   // call id -> count, per warm instance; the quotes table is the durable record
 async function sendBookingLink(call, a) {
+  if (call.metadata?.pricing === false) return { result: PRICING_OFF };
   const key = String(a.package || '');
   const pkg = POLICY_PACKAGES[key];
   const type = String(a.event_type || '').toLowerCase();
@@ -548,6 +559,7 @@ function dateGate(a) {
 
 // Out of town (Shine 2026-12-25, travel wording 2026-12-27): Signature taken as a request; travel expenses MAY apply, Shine decides, confirms and sends the link.
 async function requestTravelBooking(call, a) {
+  if (call.metadata?.pricing === false) return { result: PRICING_OFF };
   const key = String(a.package || '');
   const pkg = POLICY_PACKAGES[key];
   const type = String(a.event_type || '').toLowerCase();

@@ -227,6 +227,33 @@ console.log('ok 7 live date check (away/hold/free, refused when not live or not 
   console.log('ok 10 premium: noted without a price, once per call, private only');
 }
 
+// 11. Pricing switch off (app_settings.voice_settings.pricing=false): told at call start, and no link or travel quote.
+{
+  const realFetch3 = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('select=voice_settings')) return new Response(JSON.stringify([{ voice_settings: { pricing: false } }]), { status: 200 });
+    return realFetch3(url, init);
+  };
+  registerFails = false; calls.length = 0;
+  await run({ step: 'after' }, { From: '+15125550111', DialBridged: 'false', CallSid: 'CA11' });
+  const b = JSON.parse(calls.find((c) => c.url.includes('register-phone-call')).init.body);
+  assert.equal(b.metadata.pricing, false);
+  assert.match(b.retell_llm_dynamic_variables.known_client, /PRICING IS OFF ON THE PHONE LINE/);
+  getCall = { call_id: 'call_off12345678', agent_id: 'agent_line', call_status: 'ongoing', metadata: { line: 'business', pricing: false }, from_number: '+15125550111' };
+  for (const name of ['send_booking_link', 'request_travel_booking']) {
+    const out = JSON.parse((await run({ step: 'fn' }, { name, call: { call_id: 'call_off12345678' }, args: { package: 'signature', date: '2027-03-06', name: 'Al', event_type: 'birthday party', paid_by: 'person', city: 'Austin' } }, { twilio: false })).body).result;
+    assert.match(out, /pricing is off on the phone line/);
+  }
+  globalThis.fetch = realFetch3;
+  // Switch on (default): no pricing text.
+  calls.length = 0;
+  await run({ step: 'after' }, { From: '+15125550112', DialBridged: 'false', CallSid: 'CA12' });
+  const b2 = JSON.parse(calls.find((c) => c.url.includes('register-phone-call')).init.body);
+  assert.equal(b2.metadata.pricing, true);
+  assert.doesNotMatch(b2.retell_llm_dynamic_variables.known_client, /PRICING IS OFF/);
+  console.log('ok 11 pricing switch: off = told at call start, no link, no travel quote; on = unchanged');
+}
+
 // 7. Retell not configured: straight to Claude
 delete process.env.RETELL_API_KEY;
 console.log('all passed');
