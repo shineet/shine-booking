@@ -309,9 +309,14 @@ export default async function handler(req, res) {
           const S = await import('../lib/outbound-server.js'), T = await import('../lib/outbound-text.js');
           let a = await S.getAssignment(asg.id);
           if (a.status !== 'ready') { res.status(409).json({ error: `That conversation is ${a.status}, not waiting for a first message.` }); return; }
-          await S.setState(a, { responding_to_request: true });
+          // A first draft already made for this lead is replaced (Shine asked for it to go), and this lead's first message
+          // no longer waits for approval. approval_mode is not a price-authority field.
+          const old = await sb(`outbound_drafts?assignment_id=eq.${a.id}&status=eq.pending&trigger=eq.initial&select=id`);
+          for (const d of old) await S.action({ id: a.id, action: 'reject-draft', draft_id: d.id }, {});
+          if (a.approval_mode !== 'auto') { const { id: _i, status: _s, state: _st, ...rest } = a; const sv = await S.saveAssignment({ id: a.id, assignment: { ...rest, approval_mode: 'auto' }, confirm: false }, 'shine (asked Aura to send the first message)'); if (sv.error || sv.needsConfirm) { res.status(409).json({ error: sv.error || 'Could not change the approval setting.' }); return; } }
+          await S.setState(await S.getAssignment(asg.id), { responding_to_request: true });
           a = await S.getAssignment(asg.id);
-          const r = await T.runTurn({ ...a, approval_mode: 'auto' }, 'initial', {}, { responding: true });
+          const r = await T.runTurn(a, 'initial', {}, { responding: true });
           res.status(r.ok ? 200 : 409).json({ ok: !!r.ok, sent: !!r.sent, result: r.result, draft_id: r.draft_id || null }); return;
         }
         if (body.what === 'outbound_resume') {
