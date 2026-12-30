@@ -46,7 +46,9 @@ export default async function handler(req, res) {
     const settings = await loadSettings();
     const out = await turn(st, text, { settings });
     console.log('webchat turn', st.id, st.n, out.links.length ? 'link' : '-', (st.f || []).length);
-    return res.status(200).json({ reply: out.reply, links: out.links, state: sign(out.state) });
+    // Cache use for this message (token counts only), kept out of the signed state; shown when the request asks for debug.
+    const cache = out.state.cu; delete out.state.cu;
+    return res.status(200).json({ reply: out.reply, links: out.links, state: sign(out.state), ...(body.debug === true && cache ? { cache } : {}) });
   } catch (e) {
     console.error('webchat error', e.message);
     return res.status(200).json({ reply: 'Sorry, something went wrong on my side. You can reach Shine at (737) 271-5308 (call or text).', error: true });

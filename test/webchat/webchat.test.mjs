@@ -91,7 +91,12 @@ r = await W.runTool(W.newState(), 'send_booking_link', base, '', { ...deps('free
 ok(/pricing is off/.test(r.result) && !r.link, 'pricing off: no booking link even on a free date');
 let sys = '';
 await W.turn(W.newState(), 'how much?', { ...deps(), settings: { pricing: false }, model: async (b) => (sys = b.system, { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] }) });
-ok(sys.includes('PRICING IS OFF'), 'turn passes the setting to the prompt');
+const sysText = Array.isArray(sys) ? sys.map((b) => b.text).join('') : sys;
+ok(sysText.includes('PRICING IS OFF'), 'turn passes the setting to the prompt');
+ok(Array.isArray(sys) && sys[0].cache_control?.type === 'ephemeral' && !sys[1].cache_control, 'caching: the fixed rules are one cached block');
+ok(!sys[0].text.includes('TODAY in Austin') && !sys[0].text.includes('FACTS FROM THIS CHAT') && sys[1].text.includes('TODAY in Austin'), 'caching: date and facts only in the per-chat block');
+const a1 = W.systemBlocks(W.newState(), new Date('2027-01-10T18:00:00Z'))[0].text, a2 = W.systemBlocks({ ...W.newState(), f: ['date 2027-02-06: FREE'] }, new Date('2027-03-01T18:00:00Z'), { pricing: false })[0].text;
+ok(a1 === a2, 'caching: the cached block is identical across chats, dates and settings');
 
 console.error = origErr;
 console.log(`webchat: ${pass} passed, ${fail} failed`);
