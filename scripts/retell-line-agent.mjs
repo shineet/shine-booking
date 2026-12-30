@@ -30,13 +30,13 @@ const VOICES = { juniper: 'custom_voice_864ee449abcafc105067c12261', lily: '11la
 const VOICE = VOICES[process.env.RETELL_LINE_VOICE] || process.env.RETELL_LINE_VOICE || VOICES.juniper;
 const MODEL = process.env.RETELL_LINE_MODEL || 'gpt-5.5';
 const WEBHOOK = 'https://shine-booking.vercel.app/api/voice?step=retell';
-// 3.4.0 timing candidate (2026-12-29, natural-conversation brief). NOT the default: only with RETELL_LINE_TIMING=candidate,
-// and only after Shine approves it from controlled calls. Each field is a documented Retell agent setting.
+// 3.4.0 timing (2026-12-29, natural-conversation brief). Live since Shine said "make all the changes live and I will test".
+// Each field is a documented Retell agent setting.
 //   reminder_trigger_ms 15000: a caller who says "give me a second" gets 15 s of quiet before any nudge (Retell default 10 s).
 //   enable_dynamic_responsiveness: Retell waits longer for slow, thinking speakers and answers quick ones sooner.
 //   denoising_mode noise-and-background-speech-cancellation: party noise and other voices in the room are not taken as the caller.
-// Rollback: run again without RETELL_LINE_TIMING (the values above the spread are the 3.3.4 settings).
-const TIMING = process.env.RETELL_LINE_TIMING === 'candidate'
+// Rollback: RETELL_LINE_TIMING=off (the values above the spread are the 3.3.4 settings).
+const TIMING = process.env.RETELL_LINE_TIMING !== 'off'
   ? { reminder_trigger_ms: 15000, reminder_max_count: 1, enable_dynamic_responsiveness: true, denoising_mode: 'noise-and-background-speech-cancellation' }
   : {};
 
