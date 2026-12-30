@@ -270,6 +270,27 @@ export default async function handler(req, res) {
         }
         // An email Shine already sent OUTSIDE this app (2026-12-11: Aura replied to Clayton Kirkwood from his mentalist Gmail,
         // so the lead's conversation never showed it). Logged as sent, never sent again; the lead's last activity follows.
+        // Hand a lead's conversation (back) to Aura (2026-12-30, Shine: "I want the other path where Aura starts conversing
+        // with a lead and then replies ... fix this"). A text Shine had sent himself makes Aura step back; this tells her she
+        // has read it, so she answers the customer's next message. Same effect as the app's Resume Aura, but it also works
+        // before the customer replies. Sends nothing.
+        if (body.what === 'outbound_resume') {
+          const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          if (!cid) { res.status(400).json({ error: 'client_id is required' }); return; }
+          const asg = (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
+          if (!asg) { res.status(404).json({ error: 'Aura has no conversation with this lead' }); return; }
+          const S = await import('../lib/outbound-server.js');
+          const a = await S.getAssignment(asg.id);
+          if (['cancelled', 'expired', 'opted_out', 'confirmed', 'declined'].includes(a.status)) { res.status(409).json({ error: `That conversation is ${a.status}.` }); return; }
+          const out = await sb(`messages?client_id=eq.${cid}&direction=eq.outbound&status=eq.sent&order=created_at.desc&limit=1&select=created_at,channel`);
+          const st = { ...a.state, resumed_at: new Date().toISOString() };
+          if (out[0] && !st.last_out_at) { st.last_out_at = out[0].created_at; if (out[0].channel === 'sms') st.sms_count = Math.max(1, st.sms_count || 0); }
+          const back = a.status === 'taken_over' || a.status === 'paused' ? (a.state.paused_from && !['taken_over', 'paused', 'calling', 'connected'].includes(a.state.paused_from) ? a.state.paused_from : 'contacted')
+            : a.status === 'ready' && out[0] ? 'contacted' : a.status;
+          await S.patchAssignment(a.id, { status: back, state: st });
+          await S.event(a.id, 'resumed', 'shine', 'Shine handed the conversation to Aura. She has read what he wrote and answers their next message.');
+          res.status(200).json({ ok: true, status: back, resumed_at: st.resumed_at }); return;
+        }
         if (body.what === 'lead_log_sent') {
           const id = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           const text = String(body.body || '').trim();
