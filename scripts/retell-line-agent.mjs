@@ -24,7 +24,10 @@ const STYLE_PROMPT = STYLE === 'sales' ? SALES_PROMPT : PROMPT;
 const STYLE_VERSION = STYLE === 'sales' ? SALES_PROMPT_VERSION : PROMPT_VERSION;
 const API = 'https://api.retellai.com';
 const STATE = path.join(os.homedir(), '.config', 'retell-line.json');
-const VOICE = process.env.RETELL_LINE_VOICE || '11labs-Lily';
+// 2026-12-29 Shine picked Juniper (ElevenLabs aMSt68OGf4xUZAnLpTU8, imported into Retell) in the blind voice test.
+// Go back to Lily: RETELL_LINE_VOICE=11labs-Lily node scripts/retell-line-agent.mjs --apply (or set the default below back).
+const VOICES = { juniper: 'custom_voice_864ee449abcafc105067c12261', lily: '11labs-Lily' };
+const VOICE = VOICES[process.env.RETELL_LINE_VOICE] || process.env.RETELL_LINE_VOICE || VOICES.juniper;
 const MODEL = process.env.RETELL_LINE_MODEL || 'gpt-5.5';
 const WEBHOOK = 'https://shine-booking.vercel.app/api/voice?step=retell';
 
