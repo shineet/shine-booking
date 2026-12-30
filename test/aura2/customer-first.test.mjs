@@ -29,8 +29,8 @@ const toolRan = (name, result) => [{ role: 'tool_call_invocation', name, tool_ca
 const SIGN = (raw, ts = Math.floor(world.now / 1000)) => `t=${ts},v1=${crypto.createHmac('sha256', 'whsec_test').update(`${ts}.${raw}`).digest('hex')}`;
 
 // ---------------------------------------------------------------- the prompt, the greeting and the style switch
-await t(0, 'Versions, styles and greeting: 3.4.0 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
-  assert.equal(PROMPT_VERSION, '3.4.0'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
+await t(0, 'Versions, styles and greeting: 3.4.1 is the default, 2.2.0 kept word for word, both greetings disclose A.I., the 3.x one short', async () => {
+  assert.equal(PROMPT_VERSION, '3.4.1'); assert.equal(SALES_PROMPT_VERSION, '2.2.0'); assert.equal(PROMPT, CUSTOMER_FIRST_PROMPT);
   assert.equal(policy.DEFAULT_INBOUND_STYLE, 'customer_first'); assert.deepEqual(policy.INBOUND_STYLES, ['customer_first', 'sales']);
   assert.equal(OPEN, "Thanks for calling Shine the Mentalist! Shine's not available right now. This is Aura, his A.I. assistant. Would you like him to give you a call back?");
   assert.match(greetingFor('customer_first', 'Jennifer'), /^Hi Jennifer, thanks for calling! /);
@@ -418,7 +418,7 @@ await t(39, '3.4.0: listening, reading the moment, patience, plain words, tool l
     assert.ok(PROMPT.includes(k), 'kept: ' + k);
   assert.ok(!SALES_PROMPT.includes('LISTEN FIRST'), '2.2.0 untouched');
   const cb = TOOLS.find((x) => x.name === 'request_callback'), sm = TOOLS.find((x) => x.name === 'send_summary');
-  assert.ok(cb.speak_during_execution && /Never say it is done/.test(cb.execution_message_description), 'callback says a few words, claims nothing');
+  assert.ok(!cb.speak_during_execution, '3.4.1: callback is silent while it runs (no double "let Shine know")');
   assert.ok(sm.speak_during_execution && /Never say it arrived/.test(sm.execution_message_description), 'summary says a few words, claims nothing');
   assert.ok(!/[–—]/.test(PROMPT), 'no dashes');
 });
