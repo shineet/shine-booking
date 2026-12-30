@@ -116,10 +116,10 @@ export default async function handler(req, res) {
           const ref = s(body.ref, 120)?.replace(/[*,()]/g, ' ').replace(/\s+/g, ' ').trim();
           // Stored exactly as searched: no commas, brackets or stars (they mean something in a PostgREST filter).
           const tag = source === 'Bark' ? `Bark #${barkId}` : `${source}: ${ref || [name, date0, s(body.venue, 60)].filter(Boolean).join(' ')}`.replace(/[*,()]/g, ' ').replace(/\s+/g, ' ').trim();
-          let found = await sb(`clients?notes=ilike.${encodeURIComponent(`*${tag}*`)}&limit=1&select=id,name,phone,email`);
+          let found = await sb(`clients?notes=ilike.${encodeURIComponent(`*${tag}*`)}&limit=1&select=*`);
           if (!found[0] && source !== 'Bark' && date0) {
             const first = name.split(/\s+/)[0].replace(/[^\w'-]/g, '');
-            if (first) found = await sb(`clients?event_date=eq.${date0}&name=ilike.${encodeURIComponent(`${first}*`)}&limit=1&select=id,name,phone,email`);
+            if (first) found = await sb(`clients?event_date=eq.${date0}&name=ilike.${encodeURIComponent(`${first}*`)}&limit=1&select=*`);
           }
           const phone = s(body.phone, 30), email = s(body.email, 120);
           // One lead per person (2026-12-28 audit): a marketplace lead from someone already in the app (same phone or
