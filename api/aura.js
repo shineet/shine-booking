@@ -148,7 +148,12 @@ export default async function handler(req, res) {
             if (phone && !found[0].phone) patch.phone = phone;
             if (email && !found[0].email) patch.email = email;
             if (Object.keys(patch).length) await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${found[0].id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
-            res.status(200).json({ ok: true, existing: true, id: found[0].id, filled: Object.keys(patch) }); return;
+            // 2026-12-30: start:true (Shine asked Aura to start the conversation, e.g. a GigSalad lead once its phone and
+            // email show) gives the lead Aura's first message, the same flow as a new Bark lead. autoFromLead skips anyone
+            // Aura is already talking with.
+            let aura = null;
+            if (body.start === true && source !== 'Bark') { try { const { autoFromLead } = await import('../lib/outbound-text.js'); aura = await autoFromLead({ ...found[0], ...patch, city: s(body.city, 80) }, { origin: String(source).toLowerCase().replace(/[^a-z]/g, '') }); } catch (e) { console.error('marketplace lead aura', e.message); } }
+            res.status(200).json({ ok: true, existing: true, id: found[0].id, filled: Object.keys(patch), ...(aura ? { aura } : {}) }); return;
           }
           const date = /^\d{4}-\d{2}-\d{2}$/.test(body.event_date || '') ? body.event_date : null;
           const notes = [tag, s(body.notes, 3000), s(body.link, 400) && `${source}: ${s(body.link, 400)}`].filter(Boolean).join('\n');
@@ -167,6 +172,7 @@ export default async function handler(req, res) {
           // Outbound Aura (2026-12-29): a new Bark lead gets Aura's first reply. Never blocks or fails the save.
           let aura = null;
           if (source === 'Bark') { try { const { autoFromLead } = await import('../lib/outbound-text.js'); aura = await autoFromLead({ ...client, city: s(body.city, 80) }, { barkId }); } catch (e) { console.error('bark lead aura', e.message); } }
+          else if (body.start === true) { try { const { autoFromLead } = await import('../lib/outbound-text.js'); aura = await autoFromLead({ ...client, city: s(body.city, 80) }, { origin: String(source).toLowerCase().replace(/[^a-z]/g, '') }); } catch (e) { console.error('marketplace lead aura', e.message); } }
           res.status(200).json({ ok: true, id: client.id, ...(aura ? { aura } : {}) }); return;
         }
         // Why a push did not arrive (2026-12-06): is APNs set up, and which phones are registered. Read only, no tokens shown.
