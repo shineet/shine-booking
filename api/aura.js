@@ -147,6 +147,14 @@ export default async function handler(req, res) {
             const patch = {};
             if (phone && !found[0].phone) patch.phone = phone;
             if (email && !found[0].email) patch.email = email;
+            // 2026-12-30 (Susana): a lead added by hand first (the Aura app, before the Bark mail was read) kept only what was
+            // typed. Fill every empty field from the marketplace's own details, add its questions and answers to the notes
+            // once, and name the real source. Nothing already on the lead is overwritten.
+            const f0 = found[0], date1 = /^\d{4}-\d{2}-\d{2}$/.test(body.event_date || '') ? body.event_date : null;
+            for (const [k, v] of [['event_type', s(body.event_type, 60)], ['event_date', date1], ['start_time', s(body.start_time, 40)], ['guests', s(body.guests, 40)], ['venue', s(body.venue, 200)]]) if (v && !f0[k]) patch[k] = v;
+            if ((!f0.lead_source || f0.lead_source === 'Other') && source !== 'Other') patch.lead_source = source;
+            const more = s(body.notes, 3000);
+            if (more && !String(f0.notes || '').includes(more.split('\n').slice(1, 3).join('\n') || more.slice(0, 80))) patch.notes = [f0.notes, `${tag}\n${more}`].filter(Boolean).join('\n').slice(0, 8000);
             if (Object.keys(patch).length) await fetch(`${process.env.SUPABASE_URL}/rest/v1/clients?id=eq.${found[0].id}`, { method: 'PATCH', headers: SB_HDR(), body: JSON.stringify(patch) });
             // 2026-12-30: start:true (Shine asked Aura to start the conversation, e.g. a GigSalad lead once its phone and
             // email show) gives the lead Aura's first message, the same flow as a new Bark lead. autoFromLead skips anyone
