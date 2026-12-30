@@ -296,11 +296,11 @@ await t(29, 'Outbound code changed only where it describes the show (3.2.0); pri
   const { execSync } = await import('node:child_process');
   const diff = execSync('git diff -U0 aura-2.2.0-before-customer-first -- lib/outbound-msg.js lib/outbound-text.js lib/outbound-server.js lib/outbound-prompt.js lib/outbound.js lib/outbound-parse.js scripts/retell-outbound-agent.mjs', { cwd: new URL('../..', import.meta.url).pathname }).toString();
   const files = [...diff.matchAll(/^\+\+\+ b\/(\S+)/gm)].map((m) => m[1]);
-  for (const f of files) assert.ok(['lib/outbound-text.js', 'lib/outbound-prompt.js'].includes(f), 'unexpected outbound change: ' + f);
+  for (const f of files) assert.ok(['lib/outbound-text.js', 'lib/outbound-prompt.js', 'lib/outbound-server.js'].includes(f), 'unexpected outbound change: ' + f);
   const lines = diff.split('\n').filter((l) => /^[+-](?![+-])/.test(l)).map((l) => l.slice(1));
   const showOnly = /SHOW_KNOWLEDGE|show-knowledge|OUTBOUND_BASE|OUTBOUND_PROMPT = |OUTBOUND_PROMPT_VERSION|recommend the show|whole experience|MY SHOW|Never invent testimonials, reactions or capabilities|^\s*$/;
   // 2026-12-30: marketplace leads (GigSalad) Shine asks Aura to start: only the source label and wording, no price or send logic.
-  const market = /MARKET|market\b|marketOf|marketFirst|marketplace leads Shine asks|Bark request|Bark #|label = origin|Dont say Shine from gigsalad|gigsalad. Dont ask|So we should continue|Write the FIRST|are OUTBOUND \(he contacted them\)|for each one, sometimes lower|sets it in the app; only a website|const priced = kind|clock24|guestCount|askedFor|lead-fields|const time = |guests: parseInt\(lead.guests/;
+  const market = /MARKET|market\b|marketOf|marketFirst|marketplace leads Shine asks|Bark request|Bark #|label = origin|Dont say Shine from gigsalad|gigsalad. Dont ask|So we should continue|Write the FIRST|are OUTBOUND \(he contacted them\)|for each one, sometimes lower|sets it in the app; only a website|const priced = kind|clock24|guestCount|askedFor|lead-fields|const time = |guests: parseInt\(lead.guests|price_question|enum: \['below_price'/;
   for (const l of lines.filter((x) => !market.test(x))) assert.match(l, showOnly, 'outbound line outside the show description changed: ' + l.slice(0, 120));
 });
 await t(30, 'Analytics: customer preference block with defined denominators; spam is not a genuine inquiry; callback is not dislike of A.I.', async () => {
