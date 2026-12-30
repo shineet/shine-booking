@@ -277,9 +277,24 @@ export default async function handler(req, res) {
         if (body.what === 'outbound_resume') {
           const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!cid) { res.status(400).json({ error: 'client_id is required' }); return; }
-          const asg = (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
-          if (!asg) { res.status(404).json({ error: 'Aura has no conversation with this lead' }); return; }
+          let asg = (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
           const S = await import('../lib/outbound-server.js');
+          if (!asg) {
+            // No Aura conversation yet (the first message went out as Shine's own reply): set one up from the lead, the same
+            // way a new lead gets one, WITHOUT sending a first message; it is marked as already contacted below.
+            const lead = (await sb(`clients?id=eq.${cid}&limit=1&select=*`))[0];
+            if (!lead) { res.status(404).json({ error: 'No lead with that id' }); return; }
+            if (!lead.phone && !lead.email) { res.status(400).json({ error: 'The lead has no phone or email for Aura to use.' }); return; }
+            const { assignmentForLead } = await import('../lib/outbound-text.js');
+            const src = `${lead.lead_source || ''} ${lead.notes || ''}`;
+            const origin = /gig ?salad/i.test(src) ? 'gigsalad' : /\bbark\b/i.test(src) ? 'bark' : /website/i.test(lead.lead_source || '') ? 'website' : 'bark';
+            const { assignment } = assignmentForLead({ ...lead, city: lead.city || String(lead.venue || '').split(',')[0].trim() }, { origin });
+            const saved = await S.saveAssignment({ assignment }, 'aura (handed to Aura)');
+            if (!saved.ok) { res.status(502).json({ error: saved.error || 'Could not set up the conversation.' }); return; }
+            await S.patchAssignment(saved.id, { client_id: cid });
+            await S.action({ id: saved.id, action: 'activate' }, {});
+            asg = { id: saved.id };
+          }
           const a = await S.getAssignment(asg.id);
           if (['cancelled', 'expired', 'opted_out', 'confirmed', 'declined'].includes(a.status)) { res.status(409).json({ error: `That conversation is ${a.status}.` }); return; }
           const out = await sb(`messages?client_id=eq.${cid}&direction=eq.outbound&status=eq.sent&order=created_at.desc&limit=1&select=created_at,channel`);
