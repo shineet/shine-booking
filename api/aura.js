@@ -282,6 +282,23 @@ export default async function handler(req, res) {
         // with a lead and then replies ... fix this"). A text Shine had sent himself makes Aura step back; this tells her she
         // has read it, so she answers the customer's next message. Same effect as the app's Resume Aura, but it also works
         // before the customer replies. Sends nothing.
+        // Refill an Aura conversation's event details (date, time, place, guests, what they asked for) from the lead
+        // (2026-12-30, Susana's were blank). Price, minimum, packages and booking authority are never touched.
+        if (body.what === 'outbound_refresh') {
+          const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
+          const asg = cid && (await sb(`outbound_assignments?client_id=eq.${cid}&order=created_at.desc&limit=1&select=id`))[0];
+          const lead = cid && (await sb(`clients?id=eq.${cid}&limit=1&select=*`))[0];
+          if (!asg || !lead) { res.status(404).json({ error: 'No Aura conversation for that lead' }); return; }
+          const S = await import('../lib/outbound-server.js'), T = await import('../lib/outbound-text.js');
+          const a = await S.getAssignment(asg.id);
+          const fresh = T.assignmentForLead({ ...lead, city: lead.city || String(lead.venue || '').split(',')[0].trim() }).assignment;
+          const fill = {};
+          for (const k of ['event_type', 'event_date', 'start_time', 'city', 'venue', 'guests', 'requested_performance', 'original_inquiry']) if (fresh[k] != null && fresh[k] !== '' && (a[k] == null || a[k] === '')) fill[k] = fresh[k];
+          if (!Object.keys(fill).length) { res.status(200).json({ ok: true, filled: [] }); return; }
+          const { id: _i, status: _s, state: _st, ...rest } = a;
+          const r = await S.saveAssignment({ id: a.id, assignment: { ...rest, ...fill }, confirm: false }, 'aura (details from the lead)');
+          res.status(r.error || r.needsConfirm ? 409 : 200).json(r.error || r.needsConfirm ? { error: r.error || 'That would change what Aura may offer; not changed.' } : { ok: true, filled: Object.keys(fill) }); return;
+        }
         if (body.what === 'outbound_resume') {
           const cid = String(body.client_id || '').replace(/[^0-9a-f-]/gi, '').slice(0, 40);
           if (!cid) { res.status(400).json({ error: 'client_id is required' }); return; }
