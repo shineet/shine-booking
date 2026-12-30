@@ -2,7 +2,7 @@
 // who may call it (Shine's site only, CORS), how much (per-IP and per-chat limits), and the signed state.
 //   POST {}                      -> { reply: greeting, state }
 //   POST { state, text }         -> { reply, links: [{label,url}], state }
-import { turn, newState, sign, verify, GREETING, MAX_CHARS, MAX_USER_TURNS } from '../lib/webchat.js';
+import { turn, newState, sign, verify, loadSettings, GREETING, MAX_CHARS, MAX_USER_TURNS } from '../lib/webchat.js';
 
 export const config = { maxDuration: 60 };
 
@@ -43,7 +43,8 @@ export default async function handler(req, res) {
     const text = String(body.text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_CHARS);
     if (!text) return res.status(400).json({ error: 'empty' });
     if ((st.n || 0) >= MAX_USER_TURNS) return res.status(200).json({ reply: 'This chat has gotten long. For anything else, Shine is at (737) 271-5308 (call or text), or use the contact form.', state: sign(st), done: true });
-    const out = await turn(st, text);
+    const settings = await loadSettings();
+    const out = await turn(st, text, { settings });
     console.log('webchat turn', st.id, st.n, out.links.length ? 'link' : '-', (st.f || []).length);
     return res.status(200).json({ reply: out.reply, links: out.links, state: sign(out.state) });
   } catch (e) {

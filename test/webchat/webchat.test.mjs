@@ -84,6 +84,15 @@ ok(W.verify(W.sign(out.state))?.m.length === 3, 'state keeps greeting, visitor, 
 const ref = await W.turn(W.newState(), 'hi', { ...deps(), model: async () => ({ stop_reason: 'refusal', content: [] }) });
 ok(/can't help/.test(ref.reply), 'refusal handled');
 
+// 5. pricing switch (Shine 2026-12-29)
+ok(!W.systemPrompt(st0).includes('PRICING IS OFF'), 'pricing on by default: no override');
+ok(W.systemPrompt(st0, now, { pricing: false }).includes('PRICING IS OFF'), 'pricing off: override in prompt');
+r = await W.runTool(W.newState(), 'send_booking_link', base, '', { ...deps('free'), settings: { pricing: false } });
+ok(/pricing is off/.test(r.result) && !r.link, 'pricing off: no booking link even on a free date');
+let sys = '';
+await W.turn(W.newState(), 'how much?', { ...deps(), settings: { pricing: false }, model: async (b) => (sys = b.system, { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] }) });
+ok(sys.includes('PRICING IS OFF'), 'turn passes the setting to the prompt');
+
 console.error = origErr;
 console.log(`webchat: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
